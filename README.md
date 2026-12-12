@@ -22,6 +22,15 @@ The full **NYC 311 Service Requests (2020–Present)** portal dataset (`erm2-nwe
 
 ## 2. Problem Definition
 
+### Real-World Problem & Significance
+New York City's 311 system handles millions of non-emergency civic complaints every year across five boroughs and dozens of municipal agencies (including NYPD, HPD, DSNY, DOT, and DEP). In practice, city agencies and urban planners face a major operational challenge: **understanding where, when, and why service demand surges, how equitably and quickly agencies resolve requests across neighborhoods, and which recurring infrastructure or quality-of-life issues require proactive intervention rather than reactive ticketing.**
+
+**Why This Problem Matters:**
+- **Direct Impact on 8+ Million Residents:** Delays in resolving critical requests—such as `HEAT/HOT WATER` outages (315,948 requests in 2025), street/traffic hazards, or sanitation issues—directly affect public health, safety, and daily quality of life.
+- **Resource Allocation & Agency Bottlenecks:** With NYPD alone absorbing 47.0% (1,717,594) and HPD 21.2% (774,590) of all 2025 requests, identifying complaint hotspots, peak hours, and SLA bottlenecks enables smarter staffing, dispatch prioritization, and budget allocation across boroughs.
+- **Equity & Accountability:** Measuring resolution times and request volumes across boroughs (e.g., Brooklyn's 29.5% share vs. Staten Island's 3.7%) and ZIP codes helps uncover geographic disparities in municipal responsiveness.
+- **Data-Driven Urban Governance:** Turning raw, messy civic logs into clean, structured, and domain-separated datasets lays the foundation for predictive surge forecasting, automated routing, and real-time operational monitoring.
+
 ### 2.1 The Core Challenges
 1. **Large Scale:** Over 3.65 million annual rows (2.37 GB raw text) cannot be reliably explored or cleaned in spreadsheets or naive single-file workflows—requiring HDFS block storage and columnar Parquet layouts.
 2. **Hidden & Structural Missingness:** Raw 311 records mix genuine nulls with placeholder text (`"Unspecified"`, `"N/A"`, `"0 Unspecified"`), contain impossible timestamps (`916` rows where `closed_date < created_date`), and include 10 highly sparse (>95% null) domain-specific columns (taxi pickups, highways, named parks, vehicles, DSNY garages, graffiti SLAs).
@@ -33,6 +42,15 @@ The full **NYC 311 Service Requests (2020–Present)** portal dataset (`erm2-nwe
 - **How do requests shift over time?** What seasonal, monthly, weekly, and hourly demand patterns emerge?
 - **How well do city agencies respond?** Which agencies handle the heaviest workloads, how fast are cases closed, and how well are SLAs met (e.g., DSNY graffiti `due_date`)?
 - **What specialized trends appear in domain subsets?** How do taxi/for-hire complaints, highway incidents, and vehicle complaints behave compared to general residential tickets?
+
+### 2.3 Relevance of the Five Vs of Big Data
+The NYC 311 Service Requests dataset exhibits all **Five Vs of Big Data**, making distributed storage and processing (HDFS + Apache Spark) essential:
+
+1. **Volume:** The full NYC 311 portal dataset (`erm2-nwe9`, 2020–Present) exceeds **23.4 million rows**. Even the single-year **2025 snapshot** contains **3,655,759 rows** across **44 columns** (**2.37 GB** uncompressed CSV, stored as 19 × 128 MB HDFS blocks), which exceeds comfortable single-machine spreadsheet/in-memory workflows and benefits from distributed Parquet storage (**252.63 MB** Snappy Parquet).
+2. **Velocity:** NYC 311 operates **24/7** as a continuous civic stream, averaging **~10,000+ incoming requests per day** in 2025 across online portals (`42.8%`), phone (`26.5%`), and mobile (`23.4%`). Ingestion requires paginated API pulls (`fetch_nyc311_2025.py`) and motivates real-time stream processing (Task 6) to detect sudden complaint surges as they happen.
+3. **Variety:** The dataset combines heterogeneous data types and domain contexts within a single 44-column schema: structured timestamps, geospatial coordinates (`latitude`/`longitude`, `bbl`, `council_district`, `police_precinct`), categorical agency/status fields, free-text descriptors, and **10 sparse domain-specific attributes** spanning taxis/TLC, bridges/highways, parks/playgrounds, vehicles, DSNY garages, and graffiti SLAs.
+4. **Veracity:** Raw civic data is inherently noisy. Our audit uncovered **hidden missing values** disguised as `"Unspecified"`, `"N/A"`, `"NA"`, and `"0 Unspecified"`, **916 impossible timestamp records** (`closed_date < created_date`), inconsistent numeric/string types (e.g., `police_precinct` text, leading-zero identifiers like `incident_zip` and `bbl`), and >95% sparsity in specialized columns—requiring rigorous Spark validation before analysis.
+5. **Value:** Once cleaned and partitioned into core and domain-specific Parquet tables with zero data loss, the dataset delivers high civic and analytical **value**: quantifying agency workloads, exposing neighborhood hotspots, tracking SLA compliance (e.g., DSNY graffiti `due_date`), and powering downstream MapReduce analytics, ML predictions, and streaming alerts.
 
 ---
 
