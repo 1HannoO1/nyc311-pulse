@@ -172,7 +172,82 @@ Full technical report: [docs/data_cleaning_and_domains.md](docs/data_cleaning_an
 - **Resolution & Channels:** `98.58%` of 2025 requests are `Closed`; `42.8%` were submitted `ONLINE`, `26.5%` by `PHONE`, and `23.4%` via `MOBILE`.
 
 ---
+## Task 4 — Hadoop MapReduce (Completed)
 
+**Task:** count 311 service requests per `complaint_type` over all of 2025 (3,655,759 records), implemented with **Hadoop Streaming + Python** reading from and writing to HDFS. The same task is used for the PySpark and Pandas comparison.
+
+### What was done
+
+- **Input:** the cleaned Parquet data from Task 2 was exported to CSV (7 columns, no header) with `src/mapreduce/parquet_to_csv.py`, because Hadoop Streaming reads text. The 12 monthly files (~302 MB) are stored in HDFS at `/nyc311/clean_csv/`.
+- **Mapper** (`src/mapreduce/mapper.py`): emits `complaint_type<TAB>1` per record; rows with an empty complaint type are skipped (42 of 3,655,759).
+- **Reducer** (`src/mapreduce/reducer.py`): sums the counts per complaint type. The same script is used as the **combiner**.
+- **Execution:** Hadoop 3.2.4, Hadoop Streaming jar, input and output on HDFS under `/nyc311/output/`. Jobs ran in Hadoop **local mode** (YARN was not configured), so HDFS storage is real but tasks ran on a single machine.
+
+### Results
+
+- 197 distinct complaint types; the counts sum to 3,655,717 records.
+- Top types: Illegal Parking (577,257), Noise - Residential (463,349), HEAT/HOT WATER (315,948), Noise - Street/Sidewalk (173,049), Blocked Driveway (172,723).
+- Output with and without the combiner is identical.
+
+| Metric (12 months) | Without combiner | With combiner |
+|---|---|---|
+| Reduce input records | 3,655,717 | 2,063 |
+| Shuffled bytes | 76,747,439 | 49,113 |
+| Execution time | 21.6 s | 22.7 s |
+
+| Months | Records | Time (with combiner) |
+|---|---|---|
+| 1 | 336,697 | 4 s |
+| 3 | 973,803 | 8 s |
+| 6 | 1,858,748 | 13 s |
+| 12 | 3,655,759 | 22.7 s |
+
+The combiner cut shuffled data by about 99.9% but did not reduce runtime, since local mode has no network transfer to save. Time grows roughly linearly with input size.
+
+### Files
+
+- Code: `src/mapreduce/mapper.py`, `src/mapreduce/reducer.py`, `src/mapreduce/parquet_to_csv.py`
+- Results and execution logs: `src/mapreduce/results/`
+
+### Run
+
+Run these on Windows with HDFS started (`start-dfs.cmd`). The mapper and reducer are copied to a path without spaces, because the Windows user name contains a space and breaks Hadoop's local mode.
+
+**1. Export Parquet to CSV and upload to HDFS** (PowerShell, from the project folder)
+
+```
+python src\mapreduce\parquet_to_csv.py "data\clean_parquet" data\clean_csv
+hdfs dfs -mkdir -p /nyc311/clean_csv
+cd data\clean_csv
+hdfs dfs -put part_*.csv /nyc311/clean_csv/
+cd ..\..
+```
+
+**2. Copy the scripts to a path without spaces**
+
+```
+mkdir C:\mr
+Copy-Item src\mapreduce\mapper.py C:\mr\
+Copy-Item src\mapreduce\reducer.py C:\mr\
+```
+
+**3. Run the job with a combiner** (Command Prompt, as one line)
+
+```
+set HADOOP_USER_NAME=silvana
+hadoop jar C:\hadoop\share\hadoop\tools\lib\hadoop-streaming-3.2.4.jar -D "mapreduce.framework.name=local" -D "hadoop.tmp.dir=C:/hadooptmp" -input /nyc311/clean_csv -output /nyc311/output/cc_combiner -mapper "python C:/mr/mapper.py" -combiner "python C:/mr/reducer.py" -reducer "python C:/mr/reducer.py" > C:\mr\job_combiner.log 2>&1
+```
+
+For the run without a combiner, remove the `-combiner` option and use a new output folder (for example `/nyc311/output/complaint_count`). For the scalability runs, change `-input` to `/nyc311/clean_csv/part_01.csv`, `part_0[1-3].csv` or `part_0[1-6].csv`.
+
+**4. Check and read the result**
+
+```
+findstr /i "Traceback Exception successfully" C:\mr\job_combiner.log
+hdfs dfs -cat /nyc311/output/cc_combiner/part-00000
+```
+
+The job log prints `completed successfully` on success. The output folder must not exist before a run; remove it with `hdfs dfs -rm -r <folder>` to rerun.
 ## 7. Quickstart Guide (Reproduce on Your Machine)
 
 ### Step 1 — Install Dependencies & Download 2025 Raw CSV
