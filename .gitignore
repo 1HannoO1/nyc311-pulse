@@ -1,11 +1,15 @@
 # Large raw and processed datasets (never commit to Git)
 data/raw/*
 data/processed/*
+data/streaming_state/
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 *.csv
 *.parquet
 *.zip
+*.db
+checkpoint.json
+live_state_*.json
 
 # Python & Jupyter artifacts
 __pycache__/

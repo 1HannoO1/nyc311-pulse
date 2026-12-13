@@ -5,6 +5,8 @@ app:
   log_level: "WARN"
 
 spark:
+  driver_host: "127.0.0.1"
+  driver_bind_address: "127.0.0.1"
   driver_memory: "4g"
   executor_memory: "4g"
   sql_shuffle_partitions: 16
@@ -40,3 +42,16 @@ cleaning:
   partition_columns:
     - "year"
     - "month"
+
+streaming:
+  kafka_bootstrap_servers: "localhost:9092"
+  kafka_topic: "nyc311_dec"
+  spark_kafka_package: "auto"
+  trigger_interval_hours: 12
+  starting_offsets: "earliest"
+  hdfs:
+    checkpoint_path: "hdfs://localhost:9000/nyc311/streaming/checkpoints/nyc311_consumer"
+    output_base_path: "hdfs://localhost:9000/nyc311/streaming"
+  local:
+    checkpoint_path: "data/streaming_state/checkpoints/nyc311_consumer"
+    output_base_path: "data/processed/streaming"

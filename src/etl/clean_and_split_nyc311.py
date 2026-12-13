@@ -13,10 +13,21 @@ Usage:
 """
 
 import argparse
+import os
 from pathlib import Path
 import yaml
 from pyspark.sql import DataFrame, SparkSession, functions as F
 from pyspark.sql.types import StringType, StructField, StructType
+
+
+def ensure_windows_hadoop_home() -> None:
+    if os.name != "nt" or os.environ.get("HADOOP_HOME"):
+        return
+    for candidate in (Path(r"C:\hadoop-3.3.6"), Path(r"C:\hadoop")):
+        if (candidate / "bin" / "winutils.exe").exists():
+            os.environ["HADOOP_HOME"] = str(candidate)
+            os.environ["PATH"] = str(candidate / "bin") + os.pathsep + os.environ.get("PATH", "")
+            return
 
 
 RAW_COLUMNS = [
@@ -76,11 +87,14 @@ def load_config(config_path: str) -> dict:
 
 
 def build_spark_session(cfg: dict, use_hdfs: bool) -> SparkSession:
+    ensure_windows_hadoop_home()
     spark_cfg = cfg["spark"]
     builder = (
         SparkSession.builder
         .appName(cfg["app"]["name"])
         .master(cfg["app"]["master"])
+        .config("spark.driver.host", spark_cfg.get("driver_host", "127.0.0.1"))
+        .config("spark.driver.bindAddress", spark_cfg.get("driver_bind_address", "127.0.0.1"))
         .config("spark.driver.memory", spark_cfg["driver_memory"])
         .config("spark.executor.memory", spark_cfg["executor_memory"])
         .config("spark.sql.shuffle.partitions", str(spark_cfg["sql_shuffle_partitions"]))
