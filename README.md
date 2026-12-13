@@ -1,8 +1,22 @@
 # NYC 311 Pulse
 
-> **End-to-End Big Data Storage, Cleaning, Domain Separation & Analytics on New York City's 311 Service Requests (2025)**
+> **End-to-End Big Data Storage, Cleaning, Domain Separation, Analytics & Machine Learning on New York City's 311 Service Requests (2025)**
 
-*Living Document — This README introduces the dataset and problem statement, documents our HDFS storage and Task 2 cleaning/domain-separation Parquet pipeline, summarizes verified 2025 findings, and tracks project milestones.*
+*Living Document — This README introduces the dataset and problem statement, documents our HDFS storage, Task 2 cleaning/domain-separation Parquet pipeline, Hadoop MapReduce jobs and PySpark MLlib models, summarizes verified 2025 findings, and tracks project milestones.*
+
+---
+
+## Table of Contents
+1. [About the Dataset](#1-about-the-dataset)
+2. [Problem Definition](#2-problem-definition)
+3. [System Architecture & Tech Stack](#3-system-architecture--tech-stack)
+4. [Repository Structure](#4-repository-structure)
+5. [Task 1 — HDFS Raw Storage](#5-task-1--hdfs-raw-storage-completed)
+6. [Task 2 — Data Cleaning, Domain Separation & Parquet ETL](#6-task-2--data-cleaning-domain-separation--parquet-etl-completed)
+7. [Task 4 — Hadoop MapReduce](#7-task-4--hadoop-mapreduce-completed)
+8. [Task 5 — Machine Learning: Predicting Resolution Speed](#8-task-5--machine-learning-predicting-resolution-speed-completed)
+9. [Quickstart Guide](#9-quickstart-guide-reproduce-on-your-machine)
+10. [Project Roadmap](#10-project-roadmap)
 
 ---
 
@@ -10,13 +24,13 @@
 
 New York City's **311** is the city's central 24/7 non-emergency hotline and digital portal connecting over 8 million residents, businesses, and visitors with municipal agencies. Every day, thousands of citizens report everyday urban issues—from illegal parking, residential noise, and heat/hot water outages to street defects, water leaks, park maintenance, and taxi complaints.
 
-The full **NYC 311 Service Requests (2020–Present)** portal dataset (`erm2-nwe9`) exceeds **23.4 million rows**. To enable full end-to-end distributed processing across all phases on local Hadoop/Spark setups, **NYC 311 Pulse** uses the complete **2025 calendar year snapshot**:
+The full [NYC 311 Service Requests (2020–Present)](https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2010-to-Present/erm2-nwe9) portal dataset (`erm2-nwe9`) exceeds **23.4 million rows**. To enable full end-to-end distributed processing across all phases on local Hadoop/Spark setups, **NYC 311 Pulse** uses the complete **2025 calendar year snapshot**:
 
 - **Volume:** **3,655,759** verified service requests (`2025-01-01` through `2025-12-31`), `0` duplicate keys.
 - **Raw Schema:** **44 columns** (`2.37 GB` / `2,549,693,638` bytes uncompressed CSV).
 - **Processed Schema:** **24 clean core columns** (partitioned by `year`/`month`, **252.63 MB** Snappy Parquet — **90.1% compression**) plus **6 dedicated domain-specific Parquet datasets** (**17.42 MB**) preserving all 10 sparse domain attributes with zero data loss.
 
-*(For the complete 44-column data dictionary, missingness profile, and Parquet schemas, see [data/README.md](data/README.md).)*
+*(For the complete 44-column data dictionary, missingness profile, and Parquet schemas, see [data/README.md](data/README.md). The data files are not included in this repository because of their size.)*
 
 ---
 
@@ -42,6 +56,7 @@ New York City's 311 system handles millions of non-emergency civic complaints ev
 - **How do requests shift over time?** What seasonal, monthly, weekly, and hourly demand patterns emerge?
 - **How well do city agencies respond?** Which agencies handle the heaviest workloads, how fast are cases closed, and how well are SLAs met (e.g., DSNY graffiti `due_date`)?
 - **What specialized trends appear in domain subsets?** How do taxi/for-hire complaints, highway incidents, and vehicle complaints behave compared to general residential tickets?
+- **Can we predict slow cases early?** At the moment a complaint is filed, will it be resolved within 6 hours or take longer?
 
 ### 2.3 Relevance of the Five Vs of Big Data
 The NYC 311 Service Requests dataset exhibits all **Five Vs of Big Data**, making distributed storage and processing (HDFS + Apache Spark) essential:
@@ -79,7 +94,8 @@ The NYC 311 Service Requests dataset exhibits all **Five Vs of Big Data**, makin
                      │
                      ├──► [Task 3: Exploratory Data Analysis & Visualizations]  (notebooks/)
                      ├──► [Task 4: Hadoop MapReduce Batch Jobs]                 (src/mapreduce/)
-                     └──► [Task 5–6: Spark ML & Streaming]
+                     ├──► [Task 5: Spark MLlib Classification]
+                     └──► [Task 6: Streaming]
 ```
 
 | Layer | Technology / Location | Purpose |
@@ -87,6 +103,8 @@ The NYC 311 Service Requests dataset exhibits all **Five Vs of Big Data**, makin
 | **Data Ingestion** | NYC Open Data SODA API ([src/etl/fetch_nyc311_2025.py](src/etl/fetch_nyc311_2025.py)) | Daily paginated pull of 2025 requests with safe `location` string normalization |
 | **Distributed Storage** | Apache Hadoop HDFS 3.3.6 ([infra/hdfs/](infra/hdfs/), [docs/hdfs_storage.md](docs/hdfs_storage.md)) | Block-distributed storage for raw CSV (`/nyc311/raw/`) and Snappy Parquet (`/nyc311/processed/`) |
 | **Cleaning & Parquet ETL** | Apache Spark ([src/etl/clean_and_split_nyc311.py](src/etl/clean_and_split_nyc311.py)) | Hidden-missing normalization, domain separation, type enforcement, coordinate & date validation |
+| **Batch Processing** | Hadoop Streaming + Python ([src/mapreduce/](src/mapreduce/)) | Complaint counts per type |
+| **Machine Learning** | PySpark MLlib | Fast vs. slow resolution classification |
 | **Configuration** | YAML ([config/spark_config.yaml](config/spark_config.yaml)) | Centralized Spark memory, shuffle, Parquet compression, HDFS URIs, and cleaning bounds |
 | **Notebooks & Docs** | Jupyter ([notebooks/](notebooks/)), Markdown ([docs/](docs/), [logs/](logs/)) | Reproducible walkthroughs, audit logs, and technical reports |
 
@@ -118,7 +136,11 @@ nyc311-pulse/
 │   ├── etl/
 │   │   ├── fetch_nyc311_2025.py                 # NYC Open Data 2025 API downloader
 │   │   └── clean_and_split_nyc311.py            # Production PySpark cleaning, domain split & Parquet ETL
-│   └── mapreduce/                               # Hadoop MapReduce jobs (Task 4)
+│   └── mapreduce/                               # Task 4 Hadoop MapReduce jobs
+│       ├── mapper.py
+│       ├── reducer.py                           # Also used as the combiner
+│       ├── parquet_to_csv.py
+│       └── results/                             # Results and execution logs
 ├── .gitignore                                   # Excludes raw/processed CSV & Parquet files
 ├── requirements.txt                             # Python & PySpark dependencies
 └── README.md                                    # Project overview, results & roadmap
@@ -165,6 +187,8 @@ Full technical report: [docs/data_cleaning_and_domains.md](docs/data_cleaning_an
 | `/nyc311/processed/domains/dsny_graffiti_sla/` | **16,614** | 27 | 1.03 MB | Preserves `due_date` (`TIMESTAMP`) for DSNY graffiti SLA analysis |
 | `/nyc311/processed/domains/dsny_derelict_vehicles/` | **11,783** | 27 | 0.72 MB | Preserves `facility_type` (`DSNY Garage` derelict vehicle tickets) |
 
+All `unique_key` values in the domain datasets exist in the main dataset, so they are subsets rather than new data.
+
 ### 2025 Dataset Highlights (From Cleaned Parquet)
 - **Top Boroughs:** Brooklyn (`1,078,420` — 29.5%), Queens (`878,290` — 24.0%), Bronx (`836,872` — 22.9%), Manhattan (`725,221` — 19.8%), Staten Island (`134,348` — 3.7%).
 - **Top Agencies:** NYPD (`1,717,594` — 47.0%), HPD (`774,590` — 21.2%), DSNY (`326,780` — 8.9%), DOT (`212,103` — 5.8%), DEP (`197,805` — 5.4%).
@@ -172,7 +196,8 @@ Full technical report: [docs/data_cleaning_and_domains.md](docs/data_cleaning_an
 - **Resolution & Channels:** `98.58%` of 2025 requests are `Closed`; `42.8%` were submitted `ONLINE`, `26.5%` by `PHONE`, and `23.4%` via `MOBILE`.
 
 ---
-## Task 4 — Hadoop MapReduce (Completed)
+
+## 7. Task 4 — Hadoop MapReduce (Completed)
 
 **Task:** count 311 service requests per `complaint_type` over all of 2025 (3,655,759 records), implemented with **Hadoop Streaming + Python** reading from and writing to HDFS. The same task is used for the PySpark and Pandas comparison.
 
@@ -204,51 +229,126 @@ Full technical report: [docs/data_cleaning_and_domains.md](docs/data_cleaning_an
 
 The combiner cut shuffled data by about 99.9% but did not reduce runtime, since local mode has no network transfer to save. Time grows roughly linearly with input size.
 
-### Files
+---
 
-- Code: `src/mapreduce/mapper.py`, `src/mapreduce/reducer.py`, `src/mapreduce/parquet_to_csv.py`
-- Results and execution logs: `src/mapreduce/results/`
+## 8. Task 5 — Machine Learning: Predicting Resolution Speed (Completed)
 
-### Run
+We build and compare **PySpark MLlib** classification models that predict, at the moment a complaint is filed, whether it will be resolved **fast (within 6 hours)** or **slow (more than 6 hours)**. Knowing early which complaints are likely to be slow lets agencies prioritise, allocate staff, and set realistic expectations for citizens.
 
-Run these on Windows with HDFS started (`start-dfs.cmd`). The mapper and reducer are copied to a path without spaces, because the Windows user name contains a space and breaks Hadoop's local mode.
+- **Input:** information available when a complaint is created (agency, complaint type, descriptor, location type, borough, community board, channel, coordinates, hour, day of week).
+- **Output:** `1` (slow, more than 6 hours) or `0` (fast, 6 hours or less).
+- **Data:** the main cleaned Parquet dataset from Task 2.
 
-**1. Export Parquet to CSV and upload to HDFS** (PowerShell, from the project folder)
+### 8.1 Pipeline Overview
 
-```
-python src\mapreduce\parquet_to_csv.py "data\clean_parquet" data\clean_csv
-hdfs dfs -mkdir -p /nyc311/clean_csv
-cd data\clean_csv
-hdfs dfs -put part_*.csv /nyc311/clean_csv/
-cd ..\..
-```
-
-**2. Copy the scripts to a path without spaces**
-
-```
-mkdir C:\mr
-Copy-Item src\mapreduce\mapper.py C:\mr\
-Copy-Item src\mapreduce\reducer.py C:\mr\
+```text
+Parquet (3.66M rows)
+   -> resolution time + label (6 h threshold)
+   -> time-based split (train: months 1-10, test: months 11-12)
+   -> feature engineering (time features, missing values, top-30 categories)
+   -> Spark ML Pipeline (StringIndexer -> OneHotEncoder -> Imputer -> VectorAssembler)
+   -> models (Logistic Regression, Random Forest)
+   -> evaluation (Accuracy, Precision, Recall, F1, AUC, confusion matrix)
 ```
 
-**3. Run the job with a combiner** (Command Prompt, as one line)
+### 8.2 Label Definition
 
-```
-set HADOOP_USER_NAME=silvana
-hadoop jar C:\hadoop\share\hadoop\tools\lib\hadoop-streaming-3.2.4.jar -D "mapreduce.framework.name=local" -D "hadoop.tmp.dir=C:/hadooptmp" -input /nyc311/clean_csv -output /nyc311/output/cc_combiner -mapper "python C:/mr/mapper.py" -combiner "python C:/mr/reducer.py" -reducer "python C:/mr/reducer.py" > C:\mr\job_combiner.log 2>&1
-```
+- `resolution_hours = (closed_date - created_date) / 3600`
+- 55,148 records (1.5%) without `closed_date` were removed because they have no label (3,600,611 records remain).
+- **Time-based split first, threshold second**, to avoid leakage: the threshold was chosen from the **training set only**.
 
-For the run without a combiner, remove the `-combiner` option and use a new output folder (for example `/nyc311/output/complaint_count`). For the scalability runs, change `-input` to `/nyc311/clean_csv/part_01.csv`, `part_0[1-3].csv` or `part_0[1-6].csv`.
+| Candidate threshold (h) | % slow in train |
+|---|---|
+| 2 | 63.9% |
+| 4 | 54.5% |
+| **6** | **50.2%** |
+| 12 | 44.2% |
+| 24 | 36.9% |
+| 48 | 29.1% |
 
-**4. Check and read the result**
+**Chosen threshold: 6 hours** (almost perfectly balanced classes and an easy-to-explain meaning).
 
-```
-findstr /i "Traceback Exception successfully" C:\mr\job_combiner.log
-hdfs dfs -cat /nyc311/output/cc_combiner/part-00000
-```
+| Set | Months | Rows | Fast (0) | Slow (1) | % slow |
+|---|---|---|---|---|---|
+| Train | 1-10 | 2,972,124 | 1,481,430 | 1,490,694 | 50.2% |
+| Test | 11-12 | 628,487 | 285,422 | 343,065 | 54.6% |
 
-The job log prints `completed successfully` on success. The output folder must not exist before a run; remove it with `hdfs dfs -rm -r <folder>` to rerun.
-## 7. Quickstart Guide (Reproduce on Your Machine)
+The majority-class baseline accuracy on the test set is therefore **54.6%**.
+
+### 8.3 Feature Engineering and Preprocessing
+
+- **Time features** from `created_date`: `created_hour`, `created_dayofweek`, `is_weekend`.
+- **Missing categorical values** replaced with `"Unknown"`; missing latitude/longitude imputed with the training-set median.
+- **High-cardinality reduction:** `complaint_type`, `descriptor` (941 distinct values) and `location_type` keep their 30 most frequent categories (computed on train only); the rest become `"Other"`.
+- **Categorical features (7):** agency, complaint_type, descriptor, borough, open_data_channel_type, location_type, community_board.
+- **Numeric features (5):** latitude, longitude, created_hour, created_dayofweek, is_weekend.
+- **Spark ML Pipeline** fitted on the training set only: `StringIndexer` -> `OneHotEncoder` -> `Imputer` -> `VectorAssembler`, giving a **207-dimensional** feature vector per complaint.
+
+**Leakage prevention**
+- Excluded because they are only known after resolution: `closed_date`, `status`, `resolution_description`, `resolution_action_updated_date`, `resolution_hours`.
+- `month` is excluded because train and test months do not overlap.
+- Threshold, top-30 categories, indexers and imputer values are all learned from the training set only.
+
+### 8.4 Models and Results
+
+Positive class = slow (1). All metrics below are on the **test set** (Nov-Dec 2025).
+
+| Model | Accuracy | Precision | Recall | F1 | AUC | Training time (s) |
+|---|---|---|---|---|---|---|
+| Logistic Regression (`maxIter=20`) | 0.9068 | 0.9340 | 0.8923 | 0.9127 | 0.9489 | 43.7 |
+| Random Forest (`numTrees=30`, `maxDepth=10`) | 0.9064 | 0.9199 | 0.9076 | 0.9137 | 0.9370 | 359.3 |
+
+Train-set metrics (to check overfitting):
+
+| Model | Accuracy | F1 | AUC |
+|---|---|---|---|
+| Logistic Regression | 0.8899 | 0.8864 | 0.9508 |
+| Random Forest | 0.8840 | 0.8838 | 0.9343 |
+
+**Confusion matrices (test set, rows = actual, columns = predicted)**
+
+| Logistic Regression | pred fast | pred slow |
+|---|---|---|
+| actual fast | 263,800 | 21,622 |
+| actual slow | 36,940 | 306,125 |
+
+| Random Forest | pred fast | pred slow |
+|---|---|---|
+| actual fast | 258,302 | 27,120 |
+| actual slow | 31,714 | 311,351 |
+
+**Key observations**
+- Both models reach about 90.7% test accuracy, roughly 36 points above the 54.6% baseline.
+- Train and test metrics are close for both models, so there is no sign of overfitting.
+- The models are very close overall. Random Forest misses fewer slow complaints (higher recall), while Logistic Regression has higher precision and AUC and trains about 8 times faster.
+
+### 8.5 Feature Importance
+
+Random Forest importance, grouped by original column:
+
+| Column | Importance |
+|---|---|
+| agency | 0.387 |
+| location_type | 0.283 |
+| complaint_type | 0.166 |
+| descriptor | 0.124 |
+| open_data_channel_type | 0.025 |
+| community_board | 0.008 |
+| other columns (borough, coordinates, hour, day, weekend) | < 0.003 each |
+
+Four columns account for about 96% of the total importance. The top single features are `agency = NYPD` (0.261), `location_type = Street/Sidewalk` (0.143) and `agency = HPD` (0.098). Importance reflects contribution to the model's splits, not causality.
+
+### 8.6 Limitations
+
+- Training covers months 1-10 only and the data spans a single year, so seasonal effects of November-December could not be learned.
+- Complaints still open at the end of the period were removed, which may bias the test set.
+- The share of slow complaints rises from 50.2% (train) to 54.6% (test), a mild shift over time.
+- The model predicts only fast vs slow relative to one threshold; it does not estimate the actual resolution time.
+- Models were trained on 2025 data only; agency behaviour may change in other years.
+
+---
+
+## 9. Quickstart Guide (Reproduce on Your Machine)
 
 ### Step 1 — Install Dependencies & Download 2025 Raw CSV
 ```bat
@@ -281,13 +381,69 @@ Then bootstrap HDFS directories and upload the raw CSV:
   ```
 - **Option C — Interactive Jupyter Notebook:** Open [notebooks/02_data_cleaning_and_parquet_etl.ipynb](notebooks/02_data_cleaning_and_parquet_etl.ipynb).
 
+### Step 4 — Run the MapReduce Job
+Run these on Windows with HDFS started (`start-dfs.cmd`). The mapper and reducer are copied to a path without spaces, because the Windows user name contains a space and breaks Hadoop's local mode.
+
+**1. Export Parquet to CSV and upload to HDFS** (PowerShell, from the project folder)
+
+```powershell
+python src\mapreduce\parquet_to_csv.py "data\clean_parquet" data\clean_csv
+hdfs dfs -mkdir -p /nyc311/clean_csv
+cd data\clean_csv
+hdfs dfs -put part_*.csv /nyc311/clean_csv/
+cd ..\..
+```
+
+**2. Copy the scripts to a path without spaces**
+
+```powershell
+mkdir C:\mr
+Copy-Item src\mapreduce\mapper.py C:\mr\
+Copy-Item src\mapreduce\reducer.py C:\mr\
+```
+
+**3. Run the job with a combiner** (Command Prompt, as one line)
+
+```bat
+set HADOOP_USER_NAME=silvana
+hadoop jar C:\hadoop\share\hadoop\tools\lib\hadoop-streaming-3.2.4.jar -D "mapreduce.framework.name=local" -D "hadoop.tmp.dir=C:/hadooptmp" -input /nyc311/clean_csv -output /nyc311/output/cc_combiner -mapper "python C:/mr/mapper.py" -combiner "python C:/mr/reducer.py" -reducer "python C:/mr/reducer.py" > C:\mr\job_combiner.log 2>&1
+```
+
+For the run without a combiner, remove the `-combiner` option and use a new output folder (for example `/nyc311/output/complaint_count`). For the scalability runs, change `-input` to `/nyc311/clean_csv/part_01.csv`, `part_0[1-3].csv` or `part_0[1-6].csv`.
+
+**4. Check and read the result**
+
+```bat
+findstr /i "Traceback Exception successfully" C:\mr\job_combiner.log
+hdfs dfs -cat /nyc311/output/cc_combiner/part-00000
+```
+
+The job log prints `completed successfully` on success. The output folder must not exist before a run; remove it with `hdfs dfs -rm -r <folder>` to rerun.
+
+### Step 5 — Train the ML Models
+
+**Environment:** Google Colab (Python 3, Java included) or any machine with Java 8/11/17 installed.
+
+1. Upload `nyc311_2025_cleaned-*.zip` to the Colab session (or place the extracted folder `nyc311_2025_cleaned/` next to the notebook).
+2. Open the ML notebook and run all cells in order from the top:
+   - install PySpark and extract the data,
+   - start the Spark session (`spark.driver.memory = 8g`),
+   - build the label, split, features and the preprocessing pipeline,
+   - train and evaluate the models.
+3. The notebook ends with `spark.stop()`.
+
+Notes:
+- Run cells in order; later cells depend on `train_prepared` and `test_prepared`.
+- Random Forest training takes roughly 6 minutes on free Colab; Logistic Regression under 1 minute.
+- All random components use `seed=42`.
+
 ---
 
-## 8. Project Roadmap
+## 10. Project Roadmap
 
 - [x] **Task 1 — Problem Definition & HDFS:** Define scope, configure Hadoop/HDFS, ingest 2025 dataset (3.66M rows, 2.37 GB) into `/nyc311/raw/`.
 - [x] **Task 2 — Data Cleaning, Domain Separation & Parquet ETL:** Normalize hidden nulls, separate all 10 sparse columns into 6 clean domain Parquet datasets, validate dates/coordinates/types, and write partitioned Snappy Parquet to `/nyc311/processed/`.
 - [ ] **Task 3 — Exploratory Data Analysis (EDA) & Charts:** Analyze temporal surges, borough/precinct hotspots, agency SLAs, and domain-specific insights.
 - [x] **Task 4 — MapReduce:** Implement and run distributed Hadoop MapReduce jobs over the dataset (`src/mapreduce/`).
-- [ ] **Task 5 — Machine Learning (ML):** Build predictive models (e.g., complaint classification, resolution-time prediction, or surge forecasting).
+- [x] **Task 5 — Machine Learning (ML):** Classify complaints as fast or slow to resolve with Logistic Regression and Random Forest.
 - [ ] **Task 6 — Streaming:** Simulate and process live incoming 311 service requests as a real-time data stream.
