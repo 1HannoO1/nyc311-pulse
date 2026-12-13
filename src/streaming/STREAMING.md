@@ -1,34 +1,82 @@
-# Task 6 - Streaming (Kafka + Spark)
+# Task 6 — Streaming Pipeline (Kafka + Spark Structured Streaming)
 
 ## Architecture
-Parquet / NYC Open Data API -> Kafka producer -> topic -> Spark Structured Streaming
+
+```text
+[NYC Open Data API]  ──► src/streaming/live_producer.py ──┐
+                                                          ├──► Kafka Topic (`nyc311_dec`)
+[Cleaned Parquet]    ──► src/streaming/producer.py      ──┘              │
+                                                                         ▼ (Every 12 hours + Spark Checkpoint)
+                                                      src/streaming/spark_consumer.py
+                                                                         │
+                                  ┌──────────────────────────────────────┴──────────────────────────────────────┐
+                                  ▼                                                                             ▼
+               HDFS /nyc311/streaming/raw_cleaned/                                    HDFS /nyc311/streaming/aggregations/
+               (Cleaned Parquet partitioned by year/month/ingest_date)                ├── by_borough_window/   (1-hour windows × borough)
+                                                                                      └── by_complaint_type/   (borough × agency × complaint)
+```
+
+---
 
 ## Setup (Windows, Java 8)
-- Hadoop 3.3.6, Spark 3.5.x, Kafka 3.7.0 (Scala 2.13), Python 3.11
-- Use `kafka_server.properties` (listeners/advertised.listeners = localhost:9092)
-- Windows: set KAFKA_HEAP_OPTS=-Xmx1G -Xms1G (kafka 3.7.0 script needs wmic)
+- **Stack:** Hadoop 3.3.6, Spark 3.5.x, Kafka 3.7.0 (Scala 2.13), Python 3.11
+- **Install Python dependencies:** `pip install -r requirements.txt` (includes `confluent-kafka`, `pyspark`, `pyarrow`, `tzdata`)
+- **Kafka broker config:** Use `src/streaming/kafka_server.properties` (`listeners/advertised.listeners = localhost:9092`, `log.dirs=C:/kafka-data/kafka-logs` — adjust drive if needed)
+- **Windows Kafka heap:** `set KAFKA_HEAP_OPTS=-Xmx1G -Xms1G`
 
-## Run order
-1. ZooKeeper: bin\windows\zookeeper-server-start.bat config\zookeeper.properties
-2. Kafka: bin\windows\kafka-server-start.bat config\server.properties
-3. Create topic: bin\windows\kafka-topics.bat --create --topic nyc311_dec --bootstrap-server localhost:9092
-4. Producer (pick one):
-   - Replay from cleaned Parquet: `python src/streaming/producer.py`
-   - Live from API (backfill from 2026-12-01 then daily): `python src/streaming/live_producer.py`
-5. Spark: spark-shell --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.10
+---
 
-## Topic: nyc311_dec
-~126,762 messages (2026-12-01 to 2026-12-12), JSON, key = unique_key.
-Fields: unique_key, created_date, closed_date, agency, agency_name, complaint_type,
-descriptor, location_type, incident_zip, incident_address, city, status, borough,
-open_data_channel_type, latitude, longitude.
+## Run Order
 
-## Notes for the Spark part
-- Source update frequency: Daily (per the NYC Open Data dataset page).
-  Exact update time is not documented.
-- Live data is not cleaned: `borough` can be "Unspecified" (convert to null).
-- Paths in the producers are hardcoded to D:/ - change them for your machine.
-- The latest record usually lags about one day behind the update date (observed once), so `new rows: 0` between updates is normal.
-- Topic `nyc311_dec` holds ~126,762 messages (2026-12-01 to 2026-12-12) as of the backfill.
+### 1. Start ZooKeeper & Kafka Broker
+```bat
+bin\windows\zookeeper-server-start.bat config\zookeeper.properties
+bin\windows\kafka-server-start.bat src\streaming\kafka_server.properties
+```
 
-## TODO (Spark): aggregations by borough / complaint_type / time window, write results to HDFS.
+### 2. Create Kafka Topic
+```bat
+bin\windows\kafka-topics.bat --create --if-not-exists --topic nyc311_dec --bootstrap-server localhost:9092 --partitions 1 --replication-factor 1
+```
+
+### 3. Run a Producer (Pick One)
+- **Live NYC Open Data API -> Kafka** (composite keyset pagination, batched SQLite WAL dedup, atomic NYC-timezone checkpoint, 2-day late-arrival lookback):
+  ```bat
+  python src\streaming\live_producer.py --start-date 2026-12-01T00:00:00 --poll-interval 60
+  ```
+  *(Pass `--once` to run a single catch-up pass and exit.)*
+
+- **Cleaned Parquet Replay -> Kafka** (streams Task 2 cleaned Parquet in Arrow record batches with resumable atomic checkpoint):
+  ```bat
+  python src\streaming\producer.py --limit 50000 --rate 5000
+  ```
+
+### 4. Run the 12-Hour Spark Structured Streaming Consumer (with Checkpoint)
+- **Option A — Continuous 12-hour Trigger (keeps Spark running, wakes every 12 hours):**
+  ```bat
+  python src\streaming\spark_consumer.py --storage hdfs --mode continuous --interval-hours 12
+  ```
+- **Option B — One-Shot Drain (`available-now`) + Windows 12-Hour Scheduled Task:**
+  Run once manually:
+  ```bat
+  python src\streaming\spark_consumer.py --storage hdfs --mode available-now
+  ```
+  Or register a Windows Task Scheduler job that runs every 12 hours automatically:
+  ```powershell
+  .\infra\streaming\schedule_consumer_12h.ps1 -Storage hdfs
+  ```
+- *(Pass `--storage local` instead of `--storage hdfs` to store Parquet & checkpoints locally under `data/processed/streaming` and `data/streaming_state/checkpoints`.)*
+
+---
+
+## Topic Schema (`nyc311_dec`)
+- **Format:** JSON, Kafka message key = `unique_key`
+- **16 Fields:** `unique_key`, `created_date`, `closed_date`, `agency`, `agency_name`, `complaint_type`, `descriptor`, `location_type`, `incident_zip`, `incident_address`, `city`, `status`, `borough`, `open_data_channel_type`, `latitude`, `longitude`.
+
+---
+
+## Checkpointing & Fault Tolerance
+- **Live Producer Checkpoint:** `data/streaming_state/live_checkpoint.json` + `data/streaming_state/sent_keys.db` (SQLite WAL). Keys are only committed after Kafka confirms zero delivery failures. On restart after downtime, the producer resumes from `last_successful_poll - 2 days` so no days or late records are ever missed.
+- **Parquet Replay Checkpoint:** `data/streaming_state/replay_checkpoint.json` tracks the exact last confirmed row index.
+- **Spark Consumer Checkpoint:** `hdfs://localhost:9000/nyc311/streaming/checkpoints/nyc311_consumer` (or `data/streaming_state/checkpoints/nyc311_consumer` in local mode). Spark persists exact committed Kafka partition offsets so each 12-hour batch processes only new messages—no duplicates and no lost records across restarts.
+- **Live Data Cleaning:** The consumer automatically normalizes hidden nulls (`"Unspecified"`, `"N/A"`, etc. -> `NULL`), fixes `closed_date < created_date`, validates NYC coordinates (`[40.4, 41.0]`, `[-74.3, -73.6]`), and deduplicates by `unique_key` per batch before saving Parquet.

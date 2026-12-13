@@ -1,230 +1,209 @@
+"""
+NYC 311 Pulse — Cleaned Parquet Replay -> Kafka Producer (Task 6).
 
-import requests
+Streams records from the cleaned Task 2 Parquet dataset (`data/processed/nyc311_2025_cleaned`)
+into a Kafka topic (`nyc311_dec` by default) to simulate a real-time 311 event stream
+without needing external API calls.
+
+Features:
+- Uses `confluent_kafka.Producer` directly (fixes missing `kafkaSender` module).
+- Streams Parquet in memory-efficient Arrow record batches (never loads 3.66M rows into RAM).
+- Batched Kafka flush + delivery confirmation + `BufferError` backpressure handling.
+- Atomic checkpoint (`data/streaming_state/replay_checkpoint.json`) so restarting resumes
+  from the exact last confirmed row index.
+
+Usage:
+    python src/streaming/producer.py
+    python src/streaming/producer.py --limit 50000 --rate 5000 --topic nyc311_dec
+    python src/streaming/producer.py --reset-checkpoint --limit 10000
+"""
+
+import argparse
 import json
-import sqlite3
+import math
+import os
 import time
+from datetime import date, datetime, timezone
+from pathlib import Path
 
-from datetime import datetime, timedelta
-from kafkaSender import create_producer, send_complaint
-
-
-API_URL = "https://data.cityofnewyork.us/resource/erm2-nwe9.json"
-
-START_DATE = "2026-12-01T00:00:00"
-POLL_INTERVAL = 60          # Poll every 60 seconds
-LOOKBACK_DAYS = 2           # Check the last 2 days for late records
-PAGE_SIZE = 50000
-
-CHECKPOINT_FILE = "checkpoint.json"
-DATABASE_FILE = "sent_keys.db"
+import pyarrow.dataset as ds
+from confluent_kafka import Producer
 
 
-# ---------------- CHECKPOINT ----------------
+DEFAULT_PARQUET_PATH = os.path.join("data", "processed", "nyc311_2025_cleaned")
+DEFAULT_BOOTSTRAP = "localhost:9092"
+DEFAULT_TOPIC = "nyc311_dec"
+DEFAULT_STATE_DIR = os.path.join("data", "streaming_state")
+DEFAULT_BATCH_SIZE = 1000
 
-def load_checkpoint():
-    try:
-        with open(CHECKPOINT_FILE, "r") as file:
-            return json.load(file)
-    except FileNotFoundError:
-        return {"last_successful_poll": None}
-
-
-def save_checkpoint():
-    with open(CHECKPOINT_FILE, "w") as file:
-        json.dump(
-            {"last_successful_poll": datetime.now().isoformat()},
-            file,
-            indent=4
-        )
+STREAM_COLUMNS = [
+    "unique_key", "created_date", "closed_date", "agency", "agency_name",
+    "complaint_type", "descriptor", "location_type", "incident_zip",
+    "incident_address", "city", "status", "borough",
+    "open_data_channel_type", "latitude", "longitude",
+]
 
 
-# ---------------- DUPLICATE PREVENTION ----------------
-
-def setup_database():
-    connection = sqlite3.connect(DATABASE_FILE)
-
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS sent_complaints (
-            unique_key TEXT PRIMARY KEY
-        )
-    """)
-
-    connection.commit()
-    return connection
+def serialize_value(val):
+    if val is None:
+        return None
+    if isinstance(val, float) and math.isnan(val):
+        return None
+    if isinstance(val, (datetime, date)):
+        return val.isoformat()
+    return val
 
 
-def already_sent(connection, unique_key):
-    result = connection.execute(
-        "SELECT 1 FROM sent_complaints WHERE unique_key = ?",
-        (str(unique_key),)
-    ).fetchone()
-
-    return result is not None
-
-
-def mark_as_sent(connection, unique_key):
-    connection.execute(
-        "INSERT OR IGNORE INTO sent_complaints (unique_key) VALUES (?)",
-        (str(unique_key),)
-    )
-    connection.commit()
+def load_replay_checkpoint(checkpoint_path: Path) -> int:
+    if not checkpoint_path.exists():
+        return 0
+    with open(checkpoint_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return int(data.get("rows_sent", 0))
 
 
-# ---------------- FETCH DATA ----------------
+def save_replay_checkpoint(checkpoint_path: Path, rows_sent: int) -> None:
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = checkpoint_path.with_suffix(".json.tmp")
+    payload = {
+        "rows_sent": rows_sent,
+        "updated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp_path, checkpoint_path)
 
-def fetch_complaints(start_date, end_date):
-    offset = 0
 
-    while True:
-        params = {
-            "$where": (
-                f"created_date >= '{start_date}' "
-                f"AND created_date < '{end_date}'"
-            ),
-            "$order": "created_date ASC, unique_key ASC",
-            "$limit": PAGE_SIZE,
-            "$offset": offset
+def create_kafka_producer(bootstrap_servers: str) -> Producer:
+    return Producer(
+        {
+            "bootstrap.servers": bootstrap_servers,
+            "broker.address.family": "v4",
+            "acks": "all",
+            "enable.idempotence": True,
+            "compression.type": "snappy",
+            "linger.ms": 50,
+            "batch.num.messages": 1000,
         }
+    )
 
-        response = requests.get(
-            API_URL,
-            params=params,
-            timeout=60
+
+def send_batch(producer: Producer, topic: str, rows: list[dict], flush_timeout: float = 60.0) -> int:
+    errors: list[str] = []
+
+    def on_delivery(err, _msg):
+        if err is not None:
+            errors.append(str(err))
+
+    for rec in rows:
+        key = str(rec.get("unique_key") or "").encode("utf-8")
+        value = json.dumps(rec, separators=(",", ":")).encode("utf-8")
+        while True:
+            try:
+                producer.produce(topic=topic, key=key, value=value, callback=on_delivery)
+                break
+            except BufferError:
+                producer.poll(0.5)
+        producer.poll(0)
+
+    remaining = producer.flush(timeout=flush_timeout)
+    if remaining > 0:
+        raise RuntimeError(f"Kafka flush timed out with {remaining} undelivered messages")
+    if errors:
+        raise RuntimeError(f"Kafka delivery failed for {len(errors)} messages: {errors[0]}")
+    return len(rows)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="NYC 311 Cleaned Parquet -> Kafka Replay Producer")
+    parser.add_argument("--parquet-path", default=DEFAULT_PARQUET_PATH, help="Local cleaned Parquet directory")
+    parser.add_argument("--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", DEFAULT_BOOTSTRAP))
+    parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", DEFAULT_TOPIC))
+    parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
+    parser.add_argument("--rate", type=float, default=0.0, help="Max messages/sec (0 = unlimited)")
+    parser.add_argument("--limit", type=int, default=0, help="Max rows to send in this run (0 = all remaining)")
+    parser.add_argument("--state-dir", default=DEFAULT_STATE_DIR)
+    parser.add_argument("--reset-checkpoint", action="store_true", help="Restart replay from row 0")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    parquet_dir = Path(args.parquet_path)
+    if not parquet_dir.exists():
+        raise FileNotFoundError(
+            f"Parquet path not found: {parquet_dir}. Run Task 2 ETL first or pass --parquet-path."
         )
 
-        response.raise_for_status()
-        rows = response.json()
+    checkpoint_path = Path(args.state_dir) / "replay_checkpoint.json"
+    if args.reset_checkpoint and checkpoint_path.exists():
+        checkpoint_path.unlink()
 
-        if not rows:
-            break
+    start_offset = load_replay_checkpoint(checkpoint_path)
+    producer = create_kafka_producer(args.bootstrap_servers)
 
-        yield from rows
-
-        print(f"Fetched {len(rows)} records (offset={offset})")
-
-        if len(rows) < PAGE_SIZE:
-            break
-
-        offset += PAGE_SIZE
-
-
-# ---------------- SEND DATA ----------------
-
-def process_period(start_date, end_date, producer, connection):
-    sent_count = 0
-
-    for complaint in fetch_complaints(start_date, end_date):
-
-        unique_key = complaint.get("unique_key")
-
-        if not unique_key:
-            continue
-
-        if already_sent(connection, unique_key):
-            continue
-
-        send_complaint(producer, complaint)
-
-        # Wait for Kafka to confirm sending before saving the key.
-        producer.flush()
-
-        mark_as_sent(connection, unique_key)
-        sent_count += 1
-
-        if sent_count % 1000 == 0:
-            print(f"Sent {sent_count} new complaints...")
+    dataset = ds.dataset(str(parquet_dir), format="parquet", partitioning="hive")
+    available_cols = [c for c in STREAM_COLUMNS if c in dataset.schema.names]
+    scanner = dataset.scanner(columns=available_cols, batch_size=args.batch_size)
 
     print(
-        f"Finished period: {start_date} -> {end_date}. "
-        f"New messages sent: {sent_count}"
+        f"NYC 311 Parquet Replay Producer started | source={parquet_dir} | "
+        f"topic={args.topic} | resuming_from_row={start_offset:,}"
     )
 
-
-# ---------------- HISTORICAL BACKFILL ----------------
-
-def historical_backfill(producer, connection):
-    print("\nStarting historical backfill...")
-
-    start = datetime.fromisoformat(START_DATE)
-    end = datetime.now()
-
-    current = start
-
-    while current < end:
-        next_day = current + timedelta(days=1)
-
-        if next_day > end:
-            next_day = end
-
-        process_period(
-            current.isoformat(timespec="seconds"),
-            next_day.isoformat(timespec="seconds"),
-            producer,
-            connection
-        )
-
-        current = next_day
-
-    save_checkpoint()
-    print("Historical backfill completed!")
-
-
-# ---------------- CONTINUOUS POLLING ----------------
-
-def continuous_polling(producer, connection):
-    print("\nStarting continuous polling...")
-
-    while True:
-        try:
-            end = datetime.now()
-            start = end - timedelta(days=LOOKBACK_DAYS)
-
-            if start < datetime.fromisoformat(START_DATE):
-                start = datetime.fromisoformat(START_DATE)
-
-            print("\nChecking for new complaints...")
-
-            process_period(
-                start.isoformat(timespec="seconds"),
-                end.isoformat(timespec="seconds"),
-                producer,
-                connection
-            )
-
-            save_checkpoint()
-
-        except Exception as error:
-            print("Polling error:", error)
-
-        print(f"Waiting {POLL_INTERVAL} seconds...")
-        time.sleep(POLL_INTERVAL)
-
-
-# ---------------- MAIN ----------------
-
-def main():
-    print("NYC 311 Kafka Producer Started")
-
-    producer = create_producer()
-    connection = setup_database()
-
-    checkpoint = load_checkpoint()
+    seen_rows = 0
+    sent_this_run = 0
+    total_sent = start_offset
 
     try:
-        if checkpoint["last_successful_poll"] is None:
-            historical_backfill(producer, connection)
-        else:
-            print("Previous progress found. Skipping full backfill.")
+        for record_batch in scanner.to_batches():
+            batch_len = record_batch.num_rows
+            if seen_rows + batch_len <= start_offset:
+                seen_rows += batch_len
+                continue
 
-        continuous_polling(producer, connection)
+            slice_start = max(0, start_offset - seen_rows)
+            if args.limit > 0:
+                remaining_allowed = args.limit - sent_this_run
+                if remaining_allowed <= 0:
+                    break
+                slice_len = min(batch_len - slice_start, remaining_allowed)
+            else:
+                slice_len = batch_len - slice_start
 
+            sub_batch = record_batch.slice(slice_start, slice_len)
+            py_rows = [
+                {col: serialize_value(row.get(col)) for col in STREAM_COLUMNS}
+                for row in sub_batch.to_pylist()
+            ]
+
+            t0 = time.monotonic()
+            sent = send_batch(producer, args.topic, py_rows)
+            seen_rows += batch_len
+            sent_this_run += sent
+            total_sent += sent
+            save_replay_checkpoint(checkpoint_path, total_sent)
+
+            if sent_this_run % (args.batch_size * 5) == 0 or sent < args.batch_size:
+                print(
+                    f"[{time.strftime('%H:%M:%S')}] Sent {sent_this_run:,} this run "
+                    f"(checkpoint row={total_sent:,})"
+                )
+
+            if args.rate > 0:
+                expected_sec = sent / args.rate
+                elapsed = time.monotonic() - t0
+                if expected_sec > elapsed:
+                    time.sleep(expected_sec - elapsed)
+
+            if args.limit > 0 and sent_this_run >= args.limit:
+                break
+
+        print(f"Replay completed! Sent {sent_this_run:,} messages (total checkpoint={total_sent:,}).")
     except KeyboardInterrupt:
-        print("\nProducer stopped by user.")
-
+        print(f"\nReplay paused by user at checkpoint row={total_sent:,}.")
     finally:
-        producer.flush()
-        producer.close()
-        connection.close()
+        producer.flush(30)
 
 
 if __name__ == "__main__":

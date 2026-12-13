@@ -89,8 +89,10 @@ nyc311-pulse/
 │   ├── hdfs_screenshots.pdf                     # Task 1 NameNode UI & terminal verification
 │   └── data_cleaning_and_domains.md             # Task 2 cleaning audit, domain split & Parquet report
 ├── infra/
-│   └── hdfs/
-│       └── bootstrap_hdfs.ps1                   # PowerShell helper to create & populate HDFS folders
+│   ├── hdfs/
+│   │   └── bootstrap_hdfs.ps1                   # PowerShell helper to create & populate HDFS folders
+│   └── streaming/
+│       └── schedule_consumer_12h.ps1            # Windows Task Scheduler helper (12-hour Spark consumer)
 ├── logs/
 │   ├── hdfs_fsck.txt                            # Task 1 HDFS fsck verification log
 │   └── cleaning_pipeline_report.txt             # Task 2 cleaning audit & summary statistics log
@@ -100,7 +102,13 @@ nyc311-pulse/
 │   ├── etl/
 │   │   ├── fetch_nyc311_2025.py                 # NYC Open Data 2025 API downloader
 │   │   └── clean_and_split_nyc311.py            # Production PySpark cleaning, domain split & Parquet ETL
-│   └── mapreduce/                               # Hadoop MapReduce jobs (Task 4)
+│   ├── mapreduce/                               # Hadoop MapReduce jobs (Task 4)
+│   └── streaming/
+│       ├── kafka_server.properties              # Kafka broker configuration (localhost:9092)
+│       ├── live_producer.py                     # Live NYC Open Data API -> Kafka producer (keyset + SQLite dedup)
+│       ├── producer.py                          # Cleaned Parquet replay -> Kafka producer (resumable checkpoint)
+│       ├── spark_consumer.py                    # 12-hour Spark Structured Streaming consumer + checkpoint -> HDFS Parquet
+│       └── STREAMING.md                         # Task 6 Kafka + Spark Streaming setup & runbook
 ├── .gitignore                                   # Excludes raw/processed CSV & Parquet files
 ├── requirements.txt                             # Python & PySpark dependencies
 └── README.md                                    # Project overview, results & roadmap
