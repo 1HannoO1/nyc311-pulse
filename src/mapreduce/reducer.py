@@ -1,3 +1,12 @@
+"""
+reducer.py - Hadoop Streaming reducer and combiner (NYC 311 Pulse, Task 4)
+
+Input:  "<key>\t<count>" lines on stdin, sorted by key (done by Hadoop).
+Output: "<key>\t<total count>" once per key.
+The same script is used as the combiner, because summing is associative.
+"""
+
+
 import sys
 
 sys.stdin.reconfigure(encoding="utf-8", errors="replace")
