@@ -452,7 +452,7 @@ Notes:
 
 - [x] **Task 1 — Problem Definition & HDFS:** Define scope, configure Hadoop/HDFS, ingest 2025 dataset (3.66M rows, 2.37 GB) into `/nyc311/raw/`.
 - [x] **Task 2 — Data Cleaning, Domain Separation & Parquet ETL:** Normalize hidden nulls, separate all 10 sparse columns into 6 clean domain Parquet datasets, validate dates/coordinates/types, and write partitioned Snappy Parquet to `/nyc311/processed/`.
-- [ ] **Task 3 — Exploratory Data Analysis (EDA) & Charts:** Analyze temporal surges, borough/precinct hotspots, agency SLAs, and domain-specific insights.
+- [x] **Task 3 — Exploratory Data Analysis (EDA) & Charts:** Analyze temporal surges, borough/precinct hotspots, agency SLAs, and domain-specific insights.
 - [x] **Task 4 — MapReduce:** Implement and run distributed Hadoop MapReduce jobs over the dataset (`src/mapreduce/`).
-- [x] **Task 5 — Machine Learning (ML):** Classify complaints as fast or slow to resolve with Logistic Regression and Random Forest.
-- [ ] **Task 6 — Streaming:** Simulate and process live incoming 311 service requests as a real-time data stream.
+- [] **Task 5 — Machine Learning (ML):** Classify complaints as fast or slow to resolve with Logistic Regression and Random Forest.
+- [x] **Task 6 — Streaming:** Simulate and process live incoming 311 service requests as a real-time data stream.
