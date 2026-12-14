@@ -1,0 +1,197 @@
+AHV Inspection Unit	28
+APPLIANCE	22502
+ASBESTOS	1
+Abandoned Bike	2108
+Abandoned Vehicle	67903
+Air Quality	9810
+Animal Facility - No Permit	108
+Animal in a Park	5416
+Animal-Abuse	10529
+Appliance	1
+Asbestos	1511
+BEST/Site Safety	490
+Beach/Pool/Sauna Complaint	232
+Bench	122
+Bike Rack	623
+Bike/Roller/Skate	132
+Bike/Roller/Skate Chronic	1644
+Blocked Driveway	172723
+Boilers	3997
+Borough Office	24
+Bridge Condition	239
+Broken Parking Meter	3050
+Building Condition	5
+Building Drinking Water Tank	67
+Building Marshal's Office	1
+Building/Use	20758
+Bus Stop Shelter Complaint	1212
+Bus Stop Shelter Placement	261
+Calorie Labeling	6
+Cannabis Retailer	1111
+Commercial Disposal Complaint	1719
+Construction Lead Dust	1332
+Construction Safety Enforcement	2111
+Consumer Complaint	18278
+Cooling Tower	30
+Cranes and Derricks	79
+Curb Condition	8070
+DEP Highway Condition	4
+DEP Sidewalk Condition	1
+DEP Street Condition	11
+DOOR/WINDOW	45470
+DSNY Internal	1
+Damaged Tree	30089
+Day Care	1612
+Dead Animal	10711
+Dead/Dying Tree	10473
+Dept of Investigations	22
+Derelict Vehicles	43229
+Dirty Condition	61047
+Disorderly Youth	206
+Drinking	4872
+Drinking Water	364
+Drug Activity	27964
+Dry Weather Discharge	2
+Dumpster Complaint	1918
+E-Scooter	499
+ELECTRIC	30601
+ELEVATOR	1642
+Electrical	2121
+Elevator	21424
+Emergency Response Team (ERT)	3195
+Encampment	47998
+FHV Licensee Complaint	3
+FLOORING/STAIRS	26604
+Ferry Complaint	171
+Ferry Inquiry	371
+Food Establishment	12934
+Food Poisoning	3017
+For Hire Vehicle Complaint	18258
+For Hire Vehicle Report	438
+Found Property	93
+GENERAL	33188
+General Construction/Plumbing	35150
+Graffiti	19225
+Green Infrastructure	20
+Green Taxi Complaint	392
+Green Taxi Report	56
+HEAT/HOT WATER	315948
+Harboring Bees/Wasps	548
+Hazardous Materials	2259
+Highway Condition	3745
+Highway Sign - Damaged	93
+Highway Sign - Dangling	21
+Highway Sign - Missing	41
+Homeless Person Assistance	37171
+Illegal Animal Kept as Pet	699
+Illegal Animal Sold	139
+Illegal Dumping	39002
+Illegal Fireworks	11527
+Illegal Parking	577257
+Illegal Posting	5341
+Illegal Tree Damage	5384
+Incorrect Data	45
+Indoor Air Quality	8616
+Indoor Sewage	511
+Industrial Waste	853
+Institution Disposal Complaint	53
+Investigations and Discipline (IAD)	660
+Lead	18497
+Leaning Bar	3
+Lifeguard	37
+LinkNYC	208
+Litter Basket Complaint	1353
+Litter Basket Request	3963
+Lost Property	6477
+Lot Condition	1540
+Maintenance or Facility	24052
+Missed Collection	42977
+Mobile Food Vendor	4908
+Mold	398
+Mosquitoes	334
+Municipal Parking Facility	51
+New Tree Request	785
+Noise	55740
+Noise - Commercial	63958
+Noise - Helicopter	20554
+Noise - House of Worship	3065
+Noise - Park	10081
+Noise - Residential	463349
+Noise - Street/Sidewalk	173049
+Noise - Vehicle	43223
+Non-Emergency Police Matter	24710
+Non-Residential Heat	1172
+OUTSIDE BUILDING	911
+Obstruction	19836
+Oil or Gas Spill	9
+Outdoor Dining	3942
+Overgrown Tree/Branches	19090
+PAINT/PLASTER	59248
+PLUMBING	69557
+Panhandling	12453
+Pet Sale	189
+Pet Shop	53
+Plant	187
+Plumbing	3111
+Poison Ivy	137
+Posting Advertisement	143
+Public Payphone Complaint	6
+Public Toilet	44
+Radioactive Material	20
+Real Time Enforcement	5645
+Recycling Basket Complaint	119
+Residential Disposal Complaint	16392
+Rodent	31312
+Root/Sewer/Sidewalk Condition	10446
+SAFETY	12755
+SNW	8
+Sanitation Worker or Vehicle Complaint	3110
+Scaffold Safety	148
+School Maintenance	1737
+Sewer	25525
+Sewer Maintenance	1019
+Sidewalk Condition	25807
+Smoking or Vaping	6274
+Snow or Ice	16698
+Special Natural Area District (SNAD)	43
+Special Operations	125
+Special Projects Inspection Team (SPIT)	3938
+Squeegee	5
+Standing Water	1275
+Street Condition	70330
+Street Light Condition	33835
+Street Sign - Damaged	5235
+Street Sign - Dangling	3807
+Street Sign - Missing	3345
+Street Sweeping Complaint	7257
+Tanning	5
+Tattooing	214
+Taxi Complaint	9593
+Taxi Compliment	101
+Taxi Licensee Complaint	6
+Taxi Report	808
+Tobacco or Non-Tobacco Sale	116
+Traffic	12759
+Traffic Signal Condition	47998
+Transfer Station Complaint	7
+Tunnel Condition	4
+UNSANITARY CONDITION	117759
+Unleashed Dog	1699
+Unsanitary Animal Facility	76
+Unsanitary Animal Pvt Property	2626
+Unsanitary Condition	2
+Unsanitary Pigeon Condition	1756
+Uprooted Stump	249
+Urinating in Public	1419
+Vendor Enforcement	29117
+Violation of Park Rules	3975
+WATER LEAK	38400
+Waste Water Treatment Plant	4
+Water Conservation	3875
+Water Maintenance	1018
+Water Quality	1325
+Water System	76710
+Wayfinding	19
+Window Guard	20
+Wood Pile Remaining	896
+X-Ray Machine/Equipment	9

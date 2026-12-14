@@ -123,7 +123,9 @@ nyc311-pulse/
 ├── docs/
 │   ├── hdfs_storage.md                          # Task 1 HDFS architecture, fsck & setup guide
 │   ├── hdfs_screenshots.pdf                     # Task 1 NameNode UI & terminal verification
-│   └── data_cleaning_and_domains.md             # Task 2 cleaning audit, domain split & Parquet report
+│   ├── data_cleaning_and_domains.md             # Task 2 cleaning audit, domain split & Parquet report
+│   ├── mapreduce_report_section.md              # Task 4 Hadoop MapReduce report
+│   └── phase3_pyspark_and_performance.md        # Task 4 PySpark & cross-engine benchmark report
 ├── infra/
 │   ├── hdfs/
 │   │   └── bootstrap_hdfs.ps1                   # PowerShell helper to create & populate HDFS folders
@@ -138,18 +140,24 @@ nyc311-pulse/
 │   ├── etl/
 │   │   ├── fetch_nyc311_2025.py                 # NYC Open Data 2025 API downloader
 │   │   └── clean_and_split_nyc311.py            # Production PySpark cleaning, domain split & Parquet ETL
-│   ├── mapreduce/                               # Hadoop MapReduce jobs (Task 4)
+│   ├── mapreduce/                               # Task 4 Hadoop MapReduce jobs
+│   │   ├── mapper.py
+│   │   ├── reducer.py                           # Also used as the combiner
+│   │   ├── parquet_to_csv.py
+│   │   └── results/                             # Results and execution logs
+│   ├── spark/                                   # Task 4 PySpark analytics & benchmark suite
+│   │   ├── complaint_count_spark.py             # PySpark DataFrame, Spark SQL & RDD analytics
+│   │   ├── benchmark_phase3.py                  # Multi-scale benchmark & correctness verifier
+│   │   ├── plot_phase3_comparison.py            # Task 4 performance & scalability chart generator
+│   │   └── results/                             # TSV outputs, summaries & benchmark CSV/JSON
 │   └── streaming/
 │       ├── kafka_server.properties              # Kafka broker configuration (localhost:9092)
 │       ├── live_producer.py                     # Live NYC Open Data API -> Kafka producer (keyset + SQLite dedup)
 │       ├── producer.py                          # Cleaned Parquet replay -> Kafka producer (resumable checkpoint)
 │       ├── spark_consumer.py                    # 12-hour Spark Structured Streaming consumer + checkpoint -> HDFS Parquet
 │       └── STREAMING.md                         # Task 6 Kafka + Spark Streaming setup & runbook
-│   └── mapreduce/                               # Task 4 Hadoop MapReduce jobs
-│       ├── mapper.py
-│       ├── reducer.py                           # Also used as the combiner
-│       ├── parquet_to_csv.py
-│       └── results/                             # Results and execution logs
+├── reports/
+│   └── phase3_performance_comparison.png        # Task 4 engine & scalability comparison chart
 ├── .gitignore                                   # Excludes raw/processed CSV & Parquet files
 ├── requirements.txt                             # Python & PySpark dependencies
 └── README.md                                    # Project overview, results & roadmap
@@ -206,18 +214,20 @@ All `unique_key` values in the domain datasets exist in the main dataset, so the
 
 ---
 
-## 7. Task 4 — Hadoop MapReduce (Completed)
+## 7. Task 4 — Distributed Processing & Performance Comparison: Hadoop MapReduce & PySpark (Completed)
 
-**Task:** count 311 service requests per `complaint_type` over all of 2025 (3,655,759 records), implemented with **Hadoop Streaming + Python** reading from and writing to HDFS. The same task is used for the PySpark and Pandas comparison.
+**Task:** count 311 service requests per `complaint_type` over all of 2025 (3,655,759 records). The exact same task is implemented with **Hadoop Streaming + Python** (reading from and writing to HDFS) and **PySpark** (DataFrame API, Spark SQL, and RDD API), and benchmarked against **Pandas** across multiple input sizes.
 
-### What was done
+### 7.1 Hadoop MapReduce
+
+#### What was done
 
 - **Input:** the cleaned Parquet data from Task 2 was exported to CSV (7 columns, no header) with `src/mapreduce/parquet_to_csv.py`, because Hadoop Streaming reads text. The 12 monthly files (~302 MB) are stored in HDFS at `/nyc311/clean_csv/`.
 - **Mapper** (`src/mapreduce/mapper.py`): emits `complaint_type<TAB>1` per record; rows with an empty complaint type are skipped (42 of 3,655,759).
 - **Reducer** (`src/mapreduce/reducer.py`): sums the counts per complaint type. The same script is used as the **combiner**.
 - **Execution:** Hadoop 3.2.4, Hadoop Streaming jar, input and output on HDFS under `/nyc311/output/`. Jobs ran in Hadoop **local mode** (YARN was not configured), so HDFS storage is real but tasks ran on a single machine.
 
-### Results
+#### Results
 
 - 197 distinct complaint types; the counts sum to 3,655,717 records.
 - Top types: Illegal Parking (577,257), Noise - Residential (463,349), HEAT/HOT WATER (315,948), Noise - Street/Sidewalk (173,049), Blocked Driveway (172,723).
@@ -237,6 +247,43 @@ All `unique_key` values in the domain datasets exist in the main dataset, so the
 | 12 | 3,655,759 | 22.7 s |
 
 The combiner cut shuffled data by about 99.9% but did not reduce runtime, since local mode has no network transfer to save. Time grows roughly linearly with input size.
+
+### 7.2 PySpark & Cross-Engine Performance Comparison
+
+Full technical report: [docs/phase3_pyspark_and_performance.md](docs/phase3_pyspark_and_performance.md)
+
+![Engine and Scalability Performance Comparison](reports/phase3_performance_comparison.png)
+
+#### What Was Done
+- **PySpark Distributed Implementations (`src/spark/complaint_count_spark.py`):**
+  - Implemented the exact same `complaint_type` count task using **PySpark DataFrame API**, **Spark SQL**, and **PySpark RDD API** (`map` + `reduceByKey`).
+  - Added distributed DataFrame & Spark SQL aggregations computing borough-level resolution times (`avg` and `median` hours) and top 10 agency closure rates (`src/spark/results/borough_summary.csv`, `top_agencies_summary.csv`).
+- **Cross-Engine Benchmark & Correctness (`src/spark/benchmark_phase3.py`):**
+  - Verified **100% exact key-for-key correctness** across **Pandas**, **Hadoop MapReduce**, **PySpark RDD**, **PySpark DataFrame**, and **Spark SQL** (`197` distinct complaint types, `3,655,717` counted records).
+  - Benchmarked all engines on **equivalent 7-column CSVs** and **columnar Snappy Parquet** across **1, 3, 6, and 12 months** (`336,697` to `3,655,759` rows) without sampling.
+
+#### Full-Year 2025 Performance Summary (3,655,759 Rows)
+
+| Engine | Input Format | Median Time (s) | Speedup vs MapReduce |
+| :--- | :--- | ---: | ---: |
+| **Spark SQL** | Parquet | **0.449** | **50.6×** |
+| **PySpark DataFrame** | Parquet | **0.482** | **47.1×** |
+| **Pandas** | Parquet | **0.500** | **45.4×** |
+| **Pandas** | CSV | **1.345** | **16.9×** |
+| **Spark SQL** | CSV | **1.663** | **13.7×** |
+| **PySpark DataFrame** | CSV | **1.831** | **12.4×** |
+| **Hadoop MapReduce** | CSV | **22.700** | 1.0× (baseline) |
+| **PySpark RDD** | CSV | **23.423** | 0.97× |
+| **PySpark RDD** | Parquet | **24.448** | 0.93× |
+
+- **Key Takeaways:** DataFrame/Spark SQL execute in the JVM via Catalyst/Tungsten (~50× faster than PySpark RDD on Parquet, which pays Python-JVM serialization overhead). Columnar Parquet provides ~2.7×–3.8× speedup over CSV. While Pandas leads on 1-month data (`0.051s`), Spark SQL (`0.449s`) and PySpark DataFrame (`0.482s`) stay nearly flat and surpass Pandas at 3.66M rows.
+
+#### Run PySpark & Benchmarks
+```powershell
+python src\spark\complaint_count_spark.py --mode local
+python src\spark\benchmark_phase3.py
+python src\spark\plot_phase3_comparison.py
+```
 
 ---
 
@@ -453,6 +500,6 @@ Notes:
 - [x] **Task 1 — Problem Definition & HDFS:** Define scope, configure Hadoop/HDFS, ingest 2025 dataset (3.66M rows, 2.37 GB) into `/nyc311/raw/`.
 - [x] **Task 2 — Data Cleaning, Domain Separation & Parquet ETL:** Normalize hidden nulls, separate all 10 sparse columns into 6 clean domain Parquet datasets, validate dates/coordinates/types, and write partitioned Snappy Parquet to `/nyc311/processed/`.
 - [x] **Task 3 — Exploratory Data Analysis (EDA) & Charts:** Analyze temporal surges, borough/precinct hotspots, agency SLAs, and domain-specific insights.
-- [x] **Task 4 — MapReduce:** Implement and run distributed Hadoop MapReduce jobs over the dataset (`src/mapreduce/`).
+- [x] **Task 4 — Distributed Processing & Performance Evaluation:** Implement Hadoop MapReduce (`src/mapreduce/`), PySpark DataFrame/SQL/RDD (`src/spark/`), and cross-engine scalability & correctness benchmarks (`docs/phase3_pyspark_and_performance.md`).
 - [ ] **Task 5 — Machine Learning (ML):** Classify complaints as fast or slow to resolve with Logistic Regression and Random Forest.
 - [x] **Task 6 — Streaming:** Simulate and process live incoming 311 service requests as a real-time data stream.
