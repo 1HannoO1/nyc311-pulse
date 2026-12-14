@@ -294,6 +294,7 @@ We build and compare **PySpark MLlib** classification models that predict, at th
 - **Input:** information available when a complaint is created (agency, complaint type, descriptor, location type, borough, community board, channel, coordinates, hour, day of week).
 - **Output:** `1` (slow, more than 6 hours) or `0` (fast, 6 hours or less).
 - **Data:** the main cleaned Parquet dataset from Task 2.
+- As a complementary task, we also predict the resolution time itself with a regression model (Section 8.6).
 
 ### 8.1 Pipeline Overview
 
@@ -303,8 +304,9 @@ Parquet (3.66M rows)
    -> time-based split (train: months 1-10, test: months 11-12)
    -> feature engineering (time features, missing values, top-30 categories)
    -> Spark ML Pipeline (StringIndexer -> OneHotEncoder -> Imputer -> VectorAssembler)
-   -> models (Logistic Regression, Random Forest)
-   -> evaluation (Accuracy, Precision, Recall, F1, AUC, confusion matrix)
+   -> classification models (Logistic Regression, Random Forest, GBT)
+   -> regression model (Linear Regression vs constant-median baseline)
+   -> evaluation (Accuracy, Precision, Recall, F1, AUC, confusion matrix | RMSE, MAE, R2)
 ```
 
 ### 8.2 Label Definition
@@ -351,8 +353,11 @@ Positive class = slow (1). All metrics below are on the **test set** (Nov-Dec 20
 
 | Model | Accuracy | Precision | Recall | F1 | AUC | Training time (s) |
 |---|---|---|---|---|---|---|
-| Logistic Regression (`maxIter=20`) | 0.9068 | 0.9340 | 0.8923 | 0.9127 | 0.9489 | 43.7 |
-| Random Forest (`numTrees=30`, `maxDepth=10`) | 0.9064 | 0.9199 | 0.9076 | 0.9137 | 0.9370 | 359.3 |
+| Logistic Regression (maxIter=20) | 0.9068 | **0.9340** | 0.8923 | 0.9127 | 0.9489 | **29.7** |
+| Random Forest (numTrees=30, maxDepth=10) | 0.9064 | 0.9199 | **0.9076** | 0.9137 | 0.9370 | 332.2 |
+| GBT (maxIter=20, maxDepth=5, stepSize=0.1) | **0.9084** | 0.9323 | 0.8973 | **0.9145** | **0.9491** | 442.8 |
+
+Train-set metrics (to check overfitting):
 
 Train-set metrics (to check overfitting):
 
@@ -360,6 +365,7 @@ Train-set metrics (to check overfitting):
 |---|---|---|---|
 | Logistic Regression | 0.8899 | 0.8864 | 0.9508 |
 | Random Forest | 0.8840 | 0.8838 | 0.9343 |
+| GBT | 0.8932 | 0.8901 | 0.9514 |
 
 **Confusion matrices (test set, rows = actual, columns = predicted)**
 
@@ -373,10 +379,18 @@ Train-set metrics (to check overfitting):
 | actual fast | 258,302 | 27,120 |
 | actual slow | 31,714 | 311,351 |
 
+| GBT | pred fast | pred slow |
+|---|---|---|
+| actual fast | 263,075 | 22,347 |
+| actual slow | 35,244 | 307,821 |
+
 **Key observations**
-- Both models reach about 90.7% test accuracy, roughly 36 points above the 54.6% baseline.
-- Train and test metrics are close for both models, so there is no sign of overfitting.
-- The models are very close overall. Random Forest misses fewer slow complaints (higher recall), while Logistic Regression has higher precision and AUC and trains about 8 times faster.
+- All three models reach about 90.6-90.8% test accuracy, roughly 36 points above the 54.6% baseline.
+- GBT has the best Accuracy, F1 and AUC, but its margin over Logistic Regression is tiny (+0.0016 accuracy, +0.0018 F1, +0.0002 AUC).
+- Random Forest has the best Recall (31,714 false negatives, the fewest) but the lowest Precision and AUC.
+- Logistic Regression has the best Precision and almost the same overall performance, while training about 11x faster than Random Forest and 15x faster than GBT.
+- Train and test metrics are close for all models, so there is no sign of overfitting.
+- Because the models are so close, the choice is mainly a trade-off between predictive performance and training cost: Random Forest if catching slow complaints matters most, Logistic Regression if speed and simplicity matter.
 
 ### 8.5 Feature Importance
 
@@ -394,15 +408,44 @@ Random Forest importance, grouped by original column:
 
 Four columns account for about 96% of the total importance. The top single features are `agency = NYPD` (0.261), `location_type = Street/Sidewalk` (0.143) and `agency = HPD` (0.098). Importance reflects contribution to the model's splits, not causality.
 
-### 8.6 Limitations
+### 8.6 Regression: Predicting Resolution Time
 
-- Training covers months 1-10 only and the data spans a single year, so seasonal effects of November-December could not be learned.
-- Complaints still open at the end of the period were removed, which may bias the test set.
-- The share of slow complaints rises from 50.2% (train) to 54.6% (test), a mild shift over time.
-- The model predicts only fast vs slow relative to one threshold; it does not estimate the actual resolution time.
-- Models were trained on 2025 data only; agency behaviour may change in other years.
+We also predict the actual resolution time with Linear Regression, compared with a constant-median baseline.
+
+- Target: `log1p(resolution_hours)` (the distribution is highly right-skewed: median about 6 h, 99th percentile about 5,394 h).
+- Training targets are capped at the training-set 99th percentile; the test set is not capped.
+- Same features, training period (months 1-10) and test period (months 11-12) as the classification task.
+
+| Model | RMSE (log) | MAE (log) | R² | MAE (hours) | Median error (hours) | Training time (s) |
+|---|---|---|---|---|---|---|
+| Baseline (constant median) | 2.3341 | 1.8582 | -0.1446 | 214.28 | 6.04 | - |
+| Linear Regression | 1.1169 | 0.8050 | 0.7379 | 175.74 | 6.21 | 9.3 |
+
+- On the log scale, RMSE drops by about 52% and MAE by about 57% versus the baseline; R² = 0.738.
+- A log-MAE of 0.805 means a typical prediction is off by a factor of about 2.2 (about 6.4 for the baseline): the model captures the order of magnitude of resolution time.
+- In real hours the benefit is weaker: the mean error drops by about 18%, but the median error (6.21 h) is not better than the baseline (6.04 h).
+- The regression complements the classification task but does not replace it; fast/slow classification is the more reliable formulation.
 
 ---
+### 8.7 Insights and Recommendations
+
+**Insights**
+
+1. Agency is the strongest predictor of resolution speed: about 12% of NYPD complaints are slow in the training months, versus about 98% of HPD complaints.
+2. Agency, location type, complaint type and descriptor carry about 96% of the importance; time of day, day of week and coordinates add very little.
+3. A simple linear model matches the ensemble models (F1 0.9127 vs 0.9137 for Random Forest and 0.9145 for GBT) at a fraction of the training time.
+4. The share of slow complaints goes from about 61% in January to about 45% in June-September and back to about 57% in December.
+5. The order of magnitude of resolution time is predictable, the exact hours are not.
+
+**Recommendations**
+
+1. Use the classifier at intake to flag complaints likely to take more than 6 hours, so agencies can set expectations or prioritise follow-up.
+2. Review the agencies with the highest share of slow complaints (HPD 97.9%, DSNY 85.6%, DOB 85.0%), keeping in mind that some complaint types are slow by nature.
+3. Retrain the model periodically, ideally on several years of data, because of the seasonal drift.
+### 8.8 Limitations 
+- The 6-hour threshold is a modelling choice; other thresholds change the class balance.
+- No hyperparameter tuning was performed, and Random Forest and GBT use different capacity settings, so their training times are not strictly comparable.
+- Training times were measured on free Google Colab and vary slightly between runs.
 
 ## 9. Quickstart Guide (Reproduce on Your Machine)
 
@@ -485,8 +528,9 @@ The job log prints `completed successfully` on success. The output folder must n
    - install PySpark and extract the data,
    - start the Spark session (`spark.driver.memory = 8g`),
    - build the label, split, features and the preprocessing pipeline,
-   - train and evaluate the models.
+   - train and evaluate Logistic Regression, Random Forest and GBT, compare them, then train the      regression model.
 3. The notebook ends with `spark.stop()`.
+4. Required libraries: pyspark (tested with 4.0.5), pandas, matplotlib
 
 Notes:
 - Run cells in order; later cells depend on `train_prepared` and `test_prepared`.
@@ -501,5 +545,5 @@ Notes:
 - [x] **Task 2 — Data Cleaning, Domain Separation & Parquet ETL:** Normalize hidden nulls, separate all 10 sparse columns into 6 clean domain Parquet datasets, validate dates/coordinates/types, and write partitioned Snappy Parquet to `/nyc311/processed/`.
 - [x] **Task 3 — Exploratory Data Analysis (EDA) & Charts:** Analyze temporal surges, borough/precinct hotspots, agency SLAs, and domain-specific insights.
 - [x] **Task 4 — Distributed Processing & Performance Evaluation:** Implement Hadoop MapReduce (`src/mapreduce/`), PySpark DataFrame/SQL/RDD (`src/spark/`), and cross-engine scalability & correctness benchmarks (`docs/phase3_pyspark_and_performance.md`).
-- [ ] **Task 5 — Machine Learning (ML):** Classify complaints as fast or slow to resolve with Logistic Regression and Random Forest.
+- [x] **Task 5 — Machine Learning (ML):** Classify complaints as fast or slow to resolve with Logistic Regression, Random Forest and GBT, and predict resolution time with Linear Regression.
 - [x] **Task 6 — Streaming:** Simulate and process live incoming 311 service requests as a real-time data stream.
