@@ -15,8 +15,9 @@
 6. [Task 2 — Data Cleaning, Domain Separation & Parquet ETL](#6-task-2--data-cleaning-domain-separation--parquet-etl-completed)
 7. [Task 4 — Hadoop MapReduce](#7-task-4--hadoop-mapreduce-completed)
 8. [Task 5 — Machine Learning: Predicting Resolution Speed](#8-task-5--machine-learning-predicting-resolution-speed-completed)
-9. [Quickstart Guide](#9-quickstart-guide-reproduce-on-your-machine)
-10. [Project Roadmap](#10-project-roadmap)
+9. [Task 6 — Streaming](#9-task-6--streaming-kafka--spark-structured-streaming-completed)
+10. [Quickstart Guide](#9-quickstart-guide-reproduce-on-your-machine)
+11. [Project Roadmap](#10-project-roadmap)
 
 ---
 
@@ -447,6 +448,44 @@ We also predict the actual resolution time with Linear Regression, compared with
 - No hyperparameter tuning was performed, and Random Forest and GBT use different capacity settings, so their training times are not strictly comparable.
 - Training times were measured on free Google Colab and vary slightly between runs.
 
+  ## 9. Task 6 — Streaming: Kafka + Spark Structured Streaming (Completed)
+
+**Task:** simulate and process incoming 311 service requests as a real-time stream, using Apache Kafka as the message broker and Spark Structured Streaming as the consumer. Runbook: [src/streaming/STREAMING.md](src/streaming/STREAMING.md).
+
+### 9.1 Architecture
+
+```text
+[Cleaned Parquet 2025] --producer.py (replay)--------+
+                                                      +--> [Kafka topic] --> [Spark Structured Streaming] --> [HDFS Parquet + checkpoint]
+[NYC Open Data API]    --live_producer.py (polling)---+        (spark_consumer.py)
+```
+
+| Component | File | Role |
+| :--- | :--- | :--- |
+| **Replay producer** | `src/streaming/producer.py` | Reads the cleaned Parquet, orders rows by `created_date`, sends each row as a JSON message to Kafka at a configurable speed |
+| **Live producer** | `src/streaming/live_producer.py` | Polls the NYC Open Data API for requests newer than the last stored `created_date` and sends them to Kafka (backfill from 2026-12-01, then new updates) |
+| **Broker** | Kafka 3.7.0 + ZooKeeper, `kafka_server.properties` | Stores messages (7-day retention), listener `localhost:9092` |
+| **Consumer** | `src/streaming/spark_consumer.py` | Spark Structured Streaming: parses JSON, <describe aggregations>, writes Parquet to HDFS with a checkpoint |
+
+Messages are JSON, key = `unique_key`. Fields: `unique_key, created_date, closed_date, agency, agency_name, complaint_type, descriptor, location_type, incident_zip, incident_address, city, status, borough, open_data_channel_type, latitude, longitude`.
+
+### 9.2 Source Characteristics
+- The NYC Open Data page lists the update frequency as **Daily**; the exact update time is not documented.
+- In our tests the newest record lagged about one day behind the update date (observed once). The live producer therefore often finds no new rows between updates, which is expected.
+- Live data is **not cleaned** like the Task 2 Parquet: `borough` can be `"Unspecified"` and is converted to null in Spark.
+
+### 9.3 Results
+- Backfill from 2026-12-01 to 2026-12-12 loaded **126,762 messages** into topic `nyc311_dec` (about 11,400 requests/day, consistent with the 2025 average).
+- <Add: Spark output path, trigger interval (12 h), checkpoint location, and one or two sample aggregation results.>
+
+### 9.4 Checkpointing
+The Spark query stores its progress (Kafka offsets and aggregation state) in a checkpoint location on HDFS, so a restart resumes from the last processed offset without duplicating or skipping records.
+
+### 9.5 Limitations
+- The source updates once a day with a lag, so the stream is **near real-time**, not instantaneous. The replay producer is used for demonstrations.
+- Local single-broker setup (replication factor 1), no fault tolerance.
+- Paths in the producers are Windows-specific (`D:/...`) and must be changed on other machines.
+
 ## 9. Quickstart Guide (Reproduce on Your Machine)
 
 ### Step 1 — Install Dependencies & Download 2025 Raw CSV
@@ -536,6 +575,11 @@ Notes:
 - Run cells in order; later cells depend on `train_prepared` and `test_prepared`.
 - Random Forest training takes roughly 6 minutes on free Colab; Logistic Regression under 1 minute.
 - All random components use `seed=42`.
+
+---
+
+### Step 6 — Run the Streaming Pipeline
+See [src/streaming/STREAMING.md](src/streaming/STREAMING.md): start ZooKeeper, then Kafka, create the topic, run a producer (`producer.py` or `live_producer.py`), then start the Spark consumer.
 
 ---
 
