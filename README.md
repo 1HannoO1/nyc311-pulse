@@ -15,9 +15,9 @@
 6. [Task 2 — Data Cleaning, Domain Separation & Parquet ETL](#6-task-2--data-cleaning-domain-separation--parquet-etl-completed)
 7. [Task 4 — Hadoop MapReduce](#7-task-4--hadoop-mapreduce-completed)
 8. [Task 5 — Machine Learning: Predicting Resolution Speed](#8-task-5--machine-learning-predicting-resolution-speed-completed)
-9. [Task 6 — Streaming](#9-task-6--streaming-kafka--spark-structured-streaming-completed)
-10. [Quickstart Guide](#9-quickstart-guide-reproduce-on-your-machine)
-11. [Project Roadmap](#10-project-roadmap)
+9. [Task 6 — Streaming: Kafka + Spark Structured Streaming](#9-task-6--streaming-kafka--spark-structured-streaming-completed)
+10. [Quickstart Guide](#10-quickstart-guide-reproduce-on-your-machine)
+11. [Project Roadmap](#11-project-roadmap)
 
 ---
 
@@ -95,18 +95,22 @@ The NYC 311 Service Requests dataset exhibits all **Five Vs of Big Data**, makin
                      │
                      ├──► [Task 3: Exploratory Data Analysis & Visualizations]  (notebooks/)
                      ├──► [Task 4: Hadoop MapReduce Batch Jobs]                 (src/mapreduce/)
-                     ├──► [Task 5: Spark MLlib Classification]
-                     └──► [Task 6: Streaming]
+                     ├──► [Task 5: Spark MLlib Classification & Regression]     (notebooks/Machin Learning/)
+                     └──► [Task 6: Kafka + Spark Structured Streaming (12h)]    (src/streaming/)
+                               ├──► [HDFS Streaming Cleaned] /nyc311/streaming/raw_cleaned/
+                               ├──► [HDFS Aggregations]      /nyc311/streaming/aggregations/
+                               └──► [HDFS Checkpoint]        /nyc311/streaming/checkpoints/nyc311_consumer/
 ```
 
 | Layer | Technology / Location | Purpose |
 | :--- | :--- | :--- |
 | **Data Ingestion** | NYC Open Data SODA API ([src/etl/fetch_nyc311_2025.py](src/etl/fetch_nyc311_2025.py)) | Daily paginated pull of 2025 requests with safe `location` string normalization |
-| **Distributed Storage** | Apache Hadoop HDFS 3.3.6 ([infra/hdfs/](infra/hdfs/), [docs/hdfs_storage.md](docs/hdfs_storage.md)) | Block-distributed storage for raw CSV (`/nyc311/raw/`) and Snappy Parquet (`/nyc311/processed/`) |
+| **Distributed Storage** | Apache Hadoop HDFS 3.3.6 ([infra/hdfs/](infra/hdfs/), [docs/hdfs_storage.md](docs/hdfs_storage.md)) | Block-distributed storage for raw CSV (`/nyc311/raw/`), Snappy Parquet (`/nyc311/processed/`), and streaming outputs/checkpoints (`/nyc311/streaming/`) |
 | **Cleaning & Parquet ETL** | Apache Spark ([src/etl/clean_and_split_nyc311.py](src/etl/clean_and_split_nyc311.py)) | Hidden-missing normalization, domain separation, type enforcement, coordinate & date validation |
-| **Batch Processing** | Hadoop Streaming + Python ([src/mapreduce/](src/mapreduce/)) | Complaint counts per type |
-| **Machine Learning** | PySpark MLlib | Fast vs. slow resolution classification |
-| **Configuration** | YAML ([config/spark_config.yaml](config/spark_config.yaml)) | Centralized Spark memory, shuffle, Parquet compression, HDFS URIs, and cleaning bounds |
+| **Batch Processing** | Hadoop Streaming + PySpark ([src/mapreduce/](src/mapreduce/), [src/spark/](src/spark/)) | Distributed complaint counts & cross-engine performance benchmarks |
+| **Machine Learning** | PySpark MLlib ([notebooks/Machin Learning/](notebooks/Machin%20Learning/)) | Fast vs. slow resolution classification & resolution-time regression |
+| **Real-Time Streaming** | Apache Kafka 3.9.2 + Spark Structured Streaming ([src/streaming/](src/streaming/), [infra/streaming/](infra/streaming/)) | Live API & Parquet replay producers, 12-hour fault-tolerant consumer with HDFS checkpointing & live cleaning/aggregations |
+| **Configuration** | YAML ([config/spark_config.yaml](config/spark_config.yaml)) | Centralized Spark memory, driver host, Parquet compression, HDFS URIs, cleaning bounds, and Kafka streaming settings |
 | **Notebooks & Docs** | Jupyter ([notebooks/](notebooks/)), Markdown ([docs/](docs/), [logs/](logs/)) | Reproducible walkthroughs, audit logs, and technical reports |
 
 ---
@@ -448,45 +452,94 @@ We also predict the actual resolution time with Linear Regression, compared with
 - No hyperparameter tuning was performed, and Random Forest and GBT use different capacity settings, so their training times are not strictly comparable.
 - Training times were measured on free Google Colab and vary slightly between runs.
 
-  ## 9. Task 6 — Streaming: Kafka + Spark Structured Streaming (Completed)
+## 9. Task 6 — Streaming: Kafka + Spark Structured Streaming (Completed)
 
-**Task:** simulate and process incoming 311 service requests as a real-time stream, using Apache Kafka as the message broker and Spark Structured Streaming as the consumer. Runbook: [src/streaming/STREAMING.md](src/streaming/STREAMING.md).
+**Task:** Simulate and ingest incoming NYC 311 service requests as a fault-tolerant real-time/near-real-time stream using **Apache Kafka** as the message broker and **PySpark Structured Streaming** as the consumer, running on a **12-hour schedule with HDFS checkpointing**, live cleaning, and Parquet aggregations. Full operational runbook: [src/streaming/STREAMING.md](src/streaming/STREAMING.md).
 
-### 9.1 Architecture
+### 9.1 End-to-End Streaming Architecture
 
 ```text
-[Cleaned Parquet 2025] --producer.py (replay)--------+
-                                                      +--> [Kafka topic] --> [Spark Structured Streaming] --> [HDFS Parquet + checkpoint]
-[NYC Open Data API]    --live_producer.py (polling)---+        (spark_consumer.py)
+[Cleaned Parquet 2025] ──► src/streaming/producer.py (Arrow batch replay + atomic checkpoint) ──┐
+                                                                                                ├──► Kafka Broker (localhost:9092)
+[NYC Open Data API]    ──► src/streaming/live_producer.py (keyset paging + SQLite WAL dedup) ───┘      Topic: `nyc311_dec`
+                                                                                                              │
+                                                                                                              ▼ (Every 12 hours + HDFS Checkpoint)
+                                                                                                src/streaming/spark_consumer.py
+                                                                                                (Task 2 live cleaning + dedup + aggs)
+                                                                                                              │
+                                                        ┌─────────────────────────────────────────────────────┼─────────────────────────────────────────────────────┐
+                                                        ▼                                                     ▼                                                     ▼
+                                    /nyc311/streaming/raw_cleaned/                     /nyc311/streaming/aggregations/                           /nyc311/streaming/checkpoints/
+                                    (Snappy Parquet partitioned by                     ├── by_borough_window/  (1-hour window × borough)         └── nyc311_consumer/
+                                     year / month / ingest_date)                       └── by_complaint_type/  (borough × agency × complaint)        (exact Kafka offsets)
 ```
 
-| Component | File | Role |
+| Component | File | Role & Key Capabilities |
 | :--- | :--- | :--- |
-| **Replay producer** | `src/streaming/producer.py` | Reads the cleaned Parquet, orders rows by `created_date`, sends each row as a JSON message to Kafka at a configurable speed |
-| **Live producer** | `src/streaming/live_producer.py` | Polls the NYC Open Data API for requests newer than the last stored `created_date` and sends them to Kafka (backfill from 2026-12-01, then new updates) |
-| **Broker** | Kafka 3.7.0 + ZooKeeper, `kafka_server.properties` | Stores messages (7-day retention), listener `localhost:9092` |
-| **Consumer** | `src/streaming/spark_consumer.py` | Spark Structured Streaming: parses JSON, <describe aggregations>, writes Parquet to HDFS with a checkpoint |
+| **Parquet Replay Producer** | [src/streaming/producer.py](src/streaming/producer.py) | Streams Task 2 cleaned Parquet (`data/processed/nyc311_2025_cleaned`) in memory-efficient PyArrow record batches (`pyarrow.dataset`) into Kafka with idempotent Snappy-compressed delivery, `BufferError` backpressure handling, `--rate`/`--limit`/`--batch-size` controls, and resumable `data/streaming_state/replay_checkpoint.json` |
+| **Live API Producer** | [src/streaming/live_producer.py](src/streaming/live_producer.py) | Polls NYC Open Data (`erm2-nwe9`) using composite keyset pagination `(created_date, unique_key)` in NYC local time (`America/New_York`), deduplicates via batched SQLite WAL (`sent_keys.db`), verifies Kafka delivery callbacks before committing state, handles exponential backoff retries + 2-day late-arrival lookback, and supports continuous polling or `--once` |
+| **Message Broker** | Apache Kafka 3.9.2 (Scala 2.13) + ZooKeeper ([src/streaming/kafka_server.properties](src/streaming/kafka_server.properties)) | Single-node broker on `localhost:9092` (7-day retention, 1 partition, replication factor 1, writable `log.dirs=C:/Users/youse/kafka-data/kafka-logs`) |
+| **Spark Streaming Consumer** | [src/streaming/spark_consumer.py](src/streaming/spark_consumer.py) | PySpark Structured Streaming consumer (`spark-sql-kafka-0-10`, auto-matched to installed PySpark version): parses JSON, applies Task 2 cleaning rules on live records, deduplicates per micro-batch, writes partitioned Snappy Parquet + 2 aggregation tables to HDFS (or local), supports **12-hour continuous trigger** (`--mode continuous --interval-hours 12`), **one-shot drain** (`--mode available-now`), and **live demo display** (`--show-live --interval-seconds 5`) |
+| **12-Hour Scheduler** | [infra/streaming/schedule_consumer_12h.ps1](infra/streaming/schedule_consumer_12h.ps1) | Optional Windows Task Scheduler script to trigger `spark_consumer.py --mode available-now` every 12 hours automatically without keeping a JVM open 24/7 |
+| **Centralized Config** | [config/spark_config.yaml](config/spark_config.yaml) (`streaming:` section) | Configures Kafka bootstrap server, topic `nyc311_dec`, `spark_kafka_package: auto`, `trigger_interval_hours: 12`, `driver_host: 127.0.0.1`, and HDFS/local output & checkpoint paths |
 
-Messages are JSON, key = `unique_key`. Fields: `unique_key, created_date, closed_date, agency, agency_name, complaint_type, descriptor, location_type, incident_zip, incident_address, city, status, borough, open_data_channel_type, latitude, longitude`.
+**Kafka Message Contract (`nyc311_dec`):**
+- **Format:** Compact UTF-8 JSON; Kafka message key = `unique_key` (string).
+- **16 Standardized Fields:** `unique_key`, `created_date`, `closed_date`, `agency`, `agency_name`, `complaint_type`, `descriptor`, `location_type`, `incident_zip`, `incident_address`, `city`, `status`, `borough`, `open_data_channel_type`, `latitude` (`double`), `longitude` (`double`).
 
-### 9.2 Source Characteristics
-- The NYC Open Data page lists the update frequency as **Daily**; the exact update time is not documented.
-- In our tests the newest record lagged about one day behind the update date (observed once). The live producer therefore often finds no new rows between updates, which is expected.
-- Live data is **not cleaned** like the Task 2 Parquet: `borough` can be `"Unspecified"` and is converted to null in Spark.
+### 9.2 Live Data Cleaning & Aggregations in Spark Consumer
+Because live API records arrive uncleaned (unlike the Task 2 Parquet archive), `spark_consumer.py` applies the exact Task 2 data-quality rules inside every streaming micro-batch before writing to HDFS:
+1. **Hidden Missing Normalization:** Trims all 12 string fields and converts `""`, `"unspecified"`, `"n/a"`, `"na"`, and `"0 unspecified"` (case-insensitive) to `NULL`.
+2. **Timestamp & Date-Order Validation:** Parses `created_date` and `closed_date` to `TIMESTAMP`; coerces impossible records (`closed_date < created_date`) to `closed_date = NULL`.
+3. **NYC Geospatial Bounds:** Validates `latitude` ∈ `[40.4, 41.0]` and `longitude` ∈ `[-74.3, -73.6]` as `DOUBLE` (out-of-range coordinates coerced to `NULL`).
+4. **Per-Batch Deduplication & Partitioning:** Deduplicates by `unique_key` inside each micro-batch and derives `year`, `month`, and `ingest_date` for Hive-partitioned storage.
+5. **Three Parquet Outputs Written per Batch (`foreachBatch`):**
+   - **Cleaned Events:** `hdfs://localhost:9000/nyc311/streaming/raw_cleaned/` (partitioned by `year`, `month`, `ingest_date`).
+   - **Hourly Borough Time-Window Aggregations:** `hdfs://localhost:9000/nyc311/streaming/aggregations/by_borough_window/` (`window_start`, `window_end`, `borough`, `complaint_count`, `batch_id`, `processed_at`).
+   - **Complaint-Type & Agency Aggregations:** `hdfs://localhost:9000/nyc311/streaming/aggregations/by_complaint_type/` (`borough`, `agency`, `complaint_type`, `complaint_count`, `batch_id`, `processed_at`).
 
-### 9.3 Results
-- Backfill from 2026-12-01 to 2026-12-12 loaded **126,762 messages** into topic `nyc311_dec` (about 11,400 requests/day, consistent with the 2025 average).
-- <Add: Spark output path, trigger interval (12 h), checkpoint location, and one or two sample aggregation results.>
+### 9.3 Source Characteristics & Checkpointing Strategy
+- **Source Cadence:** NYC Open Data updates `erm2-nwe9` **daily** (exact publish hour undocumented), and the newest record typically lags ~1 day behind wall-clock time; seeing `new messages sent: 0` between daily refreshes is expected behavior.
+- **Three-Layer Fault-Tolerant Checkpointing:**
+  1. **Live Producer Checkpoint:** `data/streaming_state/live_checkpoint.json` (written atomically via `.tmp` + `os.replace`) + `data/streaming_state/sent_keys.db` (SQLite WAL). Keys are committed only after Kafka's delivery callback confirms **0 errors**. On restart after downtime, polling resumes from `last_successful_poll_nyc - 2 days` (not `now - 2 days`), guaranteeing zero skipped days and full late-record capture.
+  2. **Replay Producer Checkpoint:** `data/streaming_state/replay_checkpoint.json` stores the exact last confirmed Parquet row index so pausing (`Ctrl+C`) and resuming continues seamlessly.
+  3. **Spark Structured Streaming Checkpoint:** `hdfs://localhost:9000/nyc311/streaming/checkpoints/nyc311_consumer` (or `data/streaming_state/checkpoints/nyc311_consumer` in local mode) persists exact Kafka partition offsets in HDFS (`offsets/0`, `offsets/1`, ...), ensuring every 12-hour run processes only newly arrived messages with zero duplicates and zero lost records across restarts.
 
-### 9.4 Checkpointing
-The Spark query stores its progress (Kafka offsets and aggregation state) in a checkpoint location on HDFS, so a restart resumes from the last processed offset without duplicating or skipping records.
+### 9.4 Verified End-to-End Execution Results
+- **Live API Backfill (`nyc311_dec`, 2026-12-01 to 2026-12-12):** Loaded **126,762 messages** (~11,400 requests/day, matching the 2025 daily average). Live API connectivity, 16-column normalization, and SQLite WAL deduplication were verified directly against `https://data.cityofnewyork.us/resource/erm2-nwe9.json`.
+- **End-to-End Local Cluster Verification (Kafka 3.9.2 + PySpark 3.5.5 + HDFS 3.3.6):**
+  - **Batch 0 (`producer.py --limit 5000` -> `spark_consumer.py --storage hdfs --mode available-now`):** Processed **5,000 cleaned messages**, wrote partitioned Snappy Parquet to `/nyc311/streaming/raw_cleaned/year=2025/month=1/ingest_date=2026-12-14/` plus both aggregation tables, and persisted HDFS checkpoint `/nyc311/streaming/checkpoints/nyc311_consumer/offsets/0` = `{"nyc311_dec":{"0":5000}}`.
+  - **Batch 1 (Restart & Checkpoint Resume Test — `+1,000` new messages with `--show-live`):** Producer resumed cleanly from row `5,000` to `6,000`; Spark resumed from HDFS offset `5000` and processed **only the 1,000 new messages** (`0` duplicates):
 
-### 9.5 Limitations
-- The source updates once a day with a lag, so the stream is **near real-time**, not instantaneous. The replay producer is used for demonstrations.
-- Local single-broker setup (replication factor 1), no fault tolerance.
-- Paths in the producers are Windows-specific (`D:/...`) and must be changed on other machines.
+| Live Borough Summary (Batch 1 — 1,000 msgs) | Complaints | Live Top 5 Complaint Types (Batch 1) | Complaints |
+| :--- | ---: | :--- | ---: |
+| **BRONX** | 432 | **Noise - Residential** | 371 |
+| **BROOKLYN** | 216 | **HEAT/HOT WATER** | 246 |
+| **MANHATTAN** | 170 | **Illegal Parking** | 99 |
+| **QUEENS** | 164 | **Blocked Driveway** | 45 |
+| **STATEN ISLAND** | 18 | **Noise** | 29 |
 
-## 9. Quickstart Guide (Reproduce on Your Machine)
+### 9.5 Evolution & Comparison: Initial `streaming-kafka` Draft (`7558feb`) vs. Final Production Streaming (`8e2d27a` / `main`)
+
+The initial `streaming-kafka` branch commit (`7558feb` — *Task 6 Part 1*) laid the groundwork for Kafka producers and docs, while the finalized streaming release (`8e2d27a`, merged into `main`) resolved critical runtime/data-integrity issues and completed the full Spark consumer, checkpointing, and scheduling pipeline:
+
+| Dimension | Initial `streaming-kafka` Draft (`7558feb`) | Final Production Implementation (`8e2d27a` / `main`) | Why This Matters |
+| :--- | :--- | :--- | :--- |
+| **Spark Structured Streaming Consumer** | Missing (`TODO` in `STREAMING.md`) | Full [src/streaming/spark_consumer.py](src/streaming/spark_consumer.py) with live cleaning, 1-hour borough windows, complaint/agency aggregations, Snappy Parquet output & HDFS checkpointing | Completes the end-to-end Kafka -> Spark -> HDFS streaming loop |
+| **12-Hour Scheduling** | Not implemented | Built-in `--mode continuous --interval-hours 12` trigger + `--mode available-now` + [infra/streaming/schedule_consumer_12h.ps1](infra/streaming/schedule_consumer_12h.ps1) (plus `--interval-seconds` & `--show-live` for demos) | Supports both 24/7 continuous Spark triggers and low-memory Windows Task Scheduler runs |
+| **`producer.py` Execution & Role** | Imported non-existent `kafkaSender` (`ModuleNotFoundError`); polled API instead of Parquet (contradicting docs); called `flush()` + SQLite `commit()` on **every single row**; used `producer.close()` (incompatible with `confluent-kafka`) | True **Parquet Replay Producer** using `confluent-kafka` directly + `pyarrow.dataset` streaming batches, idempotent Snappy batch delivery, `--rate`/`--limit`, and atomic `replay_checkpoint.json` | Eliminates crash on startup and speeds throughput from hours to seconds while matching `STREAMING.md` |
+| **`live_producer.py` Pagination & Data Integrity** | Used `created_date > last` only (risked **dropping rows sharing identical timestamps** on 5,000-row page boundaries); missed late-arriving records; no delivery error verification before saving state; leaked `open()` handles; unused `pandas` import | Composite keyset pagination `(created_date, unique_key)` + **batched SQLite WAL dedup** (`executemany` committed only after Kafka delivery callbacks confirm 0 errors) + `BufferError` handling + exponential backoff retries | Guarantees zero lost rows on busy timestamps, zero silent Kafka failures, and fast batch throughput |
+| **Downtime & Timezone Handling** | Used machine local `datetime.now()` (UTC+2 vs NYC UTC-5) and skipped missed days if stopped longer than `LOOKBACK_DAYS` (2 days) | Anchored to `America/New_York` timezone; resumes from `last_successful_poll_nyc - lookback_days` with atomic `.tmp` + `os.replace` checkpointing | Prevents 7-hour timezone drift and guarantees zero skipped days after multi-day outages |
+| **Portability & Windows Fixes** | Hardcoded `D:/live_state_dec.json` and `D:/kafka-data/kafka-logs`; ZooKeeper `/tmp/zookeeper` failed on non-admin `C:\`; Spark failed on hostnames with `_` and unset `HADOOP_HOME`; `confluent-kafka` missing from `requirements.txt` and state files not in `.gitignore` | Portable `data/streaming_state/` default + CLI flags; writable `C:/Users/youse/kafka-data/` paths; auto-sets `HADOOP_HOME`, `spark.driver.host=127.0.0.1`, and `spark_kafka_package: auto`; updated `requirements.txt`, `spark_config.yaml`, and `.gitignore` | Works cleanly out-of-the-box on Windows without hardcoded drive failures or committing SQLite/checkpoint files to Git |
+
+### 9.6 Limitations
+- **Near Real-Time Source:** Because NYC Open Data publishes updates once per day with ~1-day lag, live API streaming is **near real-time** rather than sub-second; `producer.py` (Parquet replay) is provided for high-throughput live demonstrations.
+- **Single-Broker Topology:** Local Kafka (`replication-factor = 1`, `partitions = 1`) and single-node HDFS demonstrate the complete streaming, cleaning, aggregation, and checkpointing mechanics without multi-broker high availability.
+- **Windows Compatibility Notes:** PySpark 3.5.x pairs with **Java 8 + Python 3.11** (Spark 4.x requires Java 17+); on Windows 11 set `KAFKA_HEAP_OPTS` before launching Kafka scripts, and use a writable folder for ZooKeeper `dataDir` instead of `/tmp/zookeeper`.
+
+---
+
+## 10. Quickstart Guide (Reproduce on Your Machine)
 
 ### Step 1 — Install Dependencies & Download 2025 Raw CSV
 ```bat
@@ -578,16 +631,41 @@ Notes:
 
 ---
 
-### Step 6 — Run the Streaming Pipeline
-See [src/streaming/STREAMING.md](src/streaming/STREAMING.md): start ZooKeeper, then Kafka, create the topic, run a producer (`producer.py` or `live_producer.py`), then start the Spark consumer.
+### Step 6 — Run the Streaming Pipeline (Kafka + 12-Hour Spark Consumer)
+Full step-by-step setup: [src/streaming/STREAMING.md](src/streaming/STREAMING.md).
+
+1. **Start HDFS** (Administrator CMD: `cd C:\hadoop-3.3.6\sbin && start-dfs.cmd`), **ZooKeeper**, and **Kafka Broker** (`src/streaming/kafka_server.properties`), then create topic `nyc311_dec`.
+2. **Start a Producer** (choose one):
+   ```bat
+   :: Live NYC Open Data API -> Kafka (add --once for a single catch-up pass)
+   python src\streaming\live_producer.py --start-date 2026-12-01T00:00:00 --poll-interval 60
+
+   :: Cleaned Parquet Replay -> Kafka (ideal for controlled demos)
+   python src\streaming\producer.py --limit 10000 --rate 2000
+   ```
+3. **Start the Spark Structured Streaming Consumer** (HDFS Parquet + Checkpoint):
+   ```bat
+   :: Production: continuous 12-hour trigger
+   python src\streaming\spark_consumer.py --storage hdfs --mode continuous --interval-hours 12
+
+   :: One-shot drain (or register 12-hour Windows Scheduled Task via infra/streaming/schedule_consumer_12h.ps1)
+   python src\streaming\spark_consumer.py --storage hdfs --mode available-now
+
+   :: Live demo mode (prints incoming sample + borough/complaint tables every 5 seconds)
+   python src\streaming\spark_consumer.py --storage hdfs --mode continuous --interval-seconds 5 --show-live
+   ```
+4. **Verify outputs & checkpoint on HDFS:**
+   ```bat
+   hdfs dfs -ls -R -h /nyc311/streaming
+   ```
 
 ---
 
-## 10. Project Roadmap
+## 11. Project Roadmap
 
 - [x] **Task 1 — Problem Definition & HDFS:** Define scope, configure Hadoop/HDFS, ingest 2025 dataset (3.66M rows, 2.37 GB) into `/nyc311/raw/`.
 - [x] **Task 2 — Data Cleaning, Domain Separation & Parquet ETL:** Normalize hidden nulls, separate all 10 sparse columns into 6 clean domain Parquet datasets, validate dates/coordinates/types, and write partitioned Snappy Parquet to `/nyc311/processed/`.
 - [x] **Task 3 — Exploratory Data Analysis (EDA) & Charts:** Analyze temporal surges, borough/precinct hotspots, agency SLAs, and domain-specific insights.
 - [x] **Task 4 — Distributed Processing & Performance Evaluation:** Implement Hadoop MapReduce (`src/mapreduce/`), PySpark DataFrame/SQL/RDD (`src/spark/`), and cross-engine scalability & correctness benchmarks (`docs/phase3_pyspark_and_performance.md`).
 - [x] **Task 5 — Machine Learning (ML):** Classify complaints as fast or slow to resolve with Logistic Regression, Random Forest and GBT, and predict resolution time with Linear Regression.
-- [x] **Task 6 — Streaming:** Simulate and process live incoming 311 service requests as a real-time data stream.
+- [x] **Task 6 — Streaming:** Ingest live & replayed 311 events via Kafka (`nyc311_dec`) into a 12-hour PySpark Structured Streaming consumer with live cleaning, aggregations, HDFS Parquet output, and fault-tolerant checkpointing.
